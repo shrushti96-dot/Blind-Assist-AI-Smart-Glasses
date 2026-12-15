@@ -1,0 +1,10 @@
+# Root ignores for IDE, local SDK config, and generated build outputs
+.idea/
+*.iml
+local.properties
+.gradle/
+build/
+*.apk
+*.aab
+*.ap_
+*.dex

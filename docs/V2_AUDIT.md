@@ -61,8 +61,8 @@
 | :--- | :--- | :--- |
 | **Git** | Installed | `C:\Users\Shrushti Shinde\AppData\Local\Microsoft\WinGet\Packages\Git.MinGit_Microsoft.Winget.Source_8wekyb3d8bbwe\cmd\git.exe` |
 | **GitHub CLI (`gh`)** | Installed & Authenticated | `C:\Program Files\GitHub CLI\gh.exe` (logged in as `shrushti96-dot`) |
-| **Java / JDK** | **Missing** | `JAVA_HOME` unset; `java` not on `PATH`; no JDK found under `Program Files`, `LOCALAPPDATA`, or user profile |
-| **Android SDK / ADB** | **Missing** | `ANDROID_HOME` and `ANDROID_SDK_ROOT` unset; `adb` not found; no `Android\Sdk` directory installed |
+| **Java / JDK (Android Studio JBR)** | Installed & Configured (Stage 1.5) | `C:\Program Files\Android\Android Studio\jbr` (`openjdk version "25.0.4.1"`); `JAVA_HOME` and User `PATH` configured; Gradle `9.1.0` confirms full Java 25 support |
+| **Android SDK & ADB** | Installed & Configured (Stage 1.5) | `C:\Users\Shrushti Shinde\AppData\Local\Android\Sdk`; `ANDROID_HOME`, `ANDROID_SDK_ROOT`, User `PATH`, and git-ignored `local.properties` configured. Installed packages: `platforms;android-36`, `platforms;android-37.0`, `build-tools;36.0.0`, `platform-tools` (`adb` `1.0.41` / `37.0.3`), `cmdline-tools;latest` (`19.0` / `13114758`) |
 
 ---
 
@@ -163,32 +163,41 @@
 
 ---
 
-## 5. Baseline Build Status & Missing Prerequisites
+## 5. Baseline Build Status (Stage 1 → Stage 1.5)
 
-- **Build Command Executed:**
-  ```powershell
-  Push-Location "Final Product\BlindAssistCompanion"; .\gradlew.bat assembleDebug --no-daemon
-  ```
-- **Actual Exit Status:** `1` (Failed)
-- **Exact Error Output:**
-  ```text
-  ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.
+### 5.1 Initial Stage 1 Failure (Pre-Environment Setup)
+- **Command:** `Push-Location "Final Product\BlindAssistCompanion"; .\gradlew.bat assembleDebug --no-daemon`
+- **Exit Status:** `1` (`ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.`)
 
-  Please set the JAVA_HOME variable in your environment to match the
-  location of your Java installation.
-  ```
-- **APK Output Path:** None generated.
-- **Unresolved Blockers Preventing Build Completion:**
-  1. **Environment:** No JDK (JDK 17+ / JBR 21 required by AGP `9.0.1` & `jvmToolchain(17)`) is installed.
-  2. **Environment:** No Android SDK (`compileSdk = 36`, Build Tools, Platform Tools / `adb`) is installed.
-  3. **Codebase (`Navigation.kt`):** Missing symbol `com.example.blindassistcompanion.presentation.device.DeviceStatusScreen` will fail Kotlin compilation once JDK/SDK are provisioned.
+### 5.2 First Post-Environment Compilation Attempt (Pre-Fix)
+- **Command:** `.\gradlew.bat assembleDebug --no-daemon --stacktrace` (from `Final Product\BlindAssistCompanion`)
+- **Exit Status:** `1` (`BUILD FAILED in 6m 19s`)
+- **Failure:** `:app:compileDebugKotlin` failed exclusively on:
+  - `Navigation.kt:15:54 Unresolved reference 'device'.`
+  - `Navigation.kt:42:13 Unresolved reference 'DeviceStatusScreen'.`
+
+### 5.3 Stage 1.5 Verified Baseline Build & Unit Tests (Post-Fix)
+- **Fix Applied:** Added minimal [DeviceStatusScreen.kt](file:///c:/Users/Shrushti%20Shinde/Downloads/Internship-workflow-main/NeuroEdge-V2/Final%20Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/presentation/device/DeviceStatusScreen.kt) (`onNavigateBack: () -> Unit`) using the existing Compose dark Material 3 styling and displaying explicit `Disconnected` / `Unavailable` status without fabricated telemetry.
+- **Debug APK Build Command:** `.\gradlew.bat assembleDebug --no-daemon --stacktrace` (from `Final Product\BlindAssistCompanion`)
+  - **Exit Status:** `0` (`BUILD SUCCESSFUL in 1m 29s`)
+  - **APK Output Path:** `Final Product/BlindAssistCompanion/app/build/outputs/apk/debug/app-debug.apk`
+  - **APK Size:** `61,725,450` bytes (`58.87 MiB`)
+- **Unit Test Command:** `.\gradlew.bat testDebugUnitTest --no-daemon --stacktrace` (from `Final Product\BlindAssistCompanion`)
+  - **Exit Status:** `0` (`BUILD SUCCESSFUL in 1m 11s`)
+  - **Test Results (`MainScreenViewModelTest`):** `2` tests run, `0` failures, `0` errors, `0` skipped.
+- **Modified / Added Tracked Files in Stage 1.5 (`v2-dev`):**
+  - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/presentation/device/DeviceStatusScreen.kt` (added)
+  - `docs/V2_AUDIT.md` (updated)
+  - `.gitignore` (added at repo root to keep `.idea/`, `local.properties`, and generated artifacts untracked)
+  - `Final Product/BlindAssistCompanion/local.properties` (created locally; verified ignored by Git)
 
 ---
 
 ## 6. Proposed Stage-by-Stage V2 Migration Plan
 
-1. **Stage 1 (Current — Completed Audit):** Preserve V1 on `main`, branch `v2-dev`, document audit & baseline build blockers in `docs/V2_AUDIT.md`.
-2. **Stage 2 (Build Environment & V2 Skeleton Cleanup):** Provision JDK 17/21 + Android SDK (API 36), remove unused template/Pi/ToF compile blockers, add an authentic `DeviceStatusScreen` + `SettingsScreen` stub so `:app:assembleDebug` compiles cleanly.
+1. **Stage 1 (Completed Audit):** Preserve V1 on `main`, branch `v2-dev`, document audit & initial build blockers in `docs/V2_AUDIT.md`.
+2. **Stage 1.5 (Completed Baseline Build):** Configure Android Studio JBR (Java 25), Android SDK Platform 36, `cmdline-tools`, `local.properties`, and minimal `DeviceStatusScreen.kt`; verify `assembleDebug` APK and `testDebugUnitTest` pass on `v2-dev`.
+3. **Stage 2 (V2 Skeleton Cleanup & Removal of Pi/ToF/Demo Spoofing):** Remove unused template/Pi/ToF/BLE/Sarvam-coupling blockers, replace spoofed dashboard telemetry and demo spoofing with honest state, and prepare clean V2 interfaces.
 3. **Stage 3 (ESP32-S3 Wi-Fi Camera Transport & Disconnection Handling):** Implement ESP32-S3 OV3660 local Wi-Fi HTTP/MJPEG/JPEG frame receiver with explicit connection health, latency/FPS telemetry, and immediate spoken camera/Bluetooth audio disconnection alerts.
 4. **Stage 4 (Offline Core Vision — LiteRT YOLOv8n INT8 & Obstacle Tracking):** Integrate LiteRT runtime + INT8 YOLOv8n detection, frame-to-frame object tracking, directional zones (left/center/right), urgency prioritization over normal AI speech, and grounded warnings (no fabricated physical distances).
 5. **Stage 5 (Offline OCR, Colour Analysis & Real MobileFaceNet):** Bundle offline OCR (ML Kit Text Recognition / bundled model), local colour analysis, real MobileFaceNet LiteRT inference, Keystore AES-GCM encrypted Room embeddings, and live camera family recognition.
