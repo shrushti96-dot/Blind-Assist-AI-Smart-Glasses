@@ -66,6 +66,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.blindassistcompanion.BuildConfig
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.RecognitionPhase
 import com.example.blindassistcompanion.domain.speech.SpeechEngineSelection
@@ -181,6 +182,10 @@ fun SpeechDiagnosticsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             DiagnosticSectionCard(title = "Permissions & Android 16 Mic Policy") {
+                DiagnosticRow(
+                    label = "App Build Identity",
+                    value = "v${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_STAGE} / ${BuildConfig.BUILD_COMMIT})"
+                )
                 DiagnosticRow(
                     label = "Microphone (RECORD_AUDIO)",
                     value = if (uiState.microphonePermissionGranted) "Granted" else "Denied"

@@ -65,7 +65,7 @@ Models are downloaded once on user action via HTTPS from official HuggingFace `g
 - `Final Product/BlindAssistCompanion/app/src/main/cpp/CMakeLists.txt` (added)
 - `Final Product/BlindAssistCompanion/app/src/main/cpp/whisper_jni.cpp` (added)
 - `Final Product/BlindAssistCompanion/app/src/main/cpp/whisper.cpp/**` (vendored unmodified upstream `v1.9.6` C/C++ + `PINNED_VERSION.txt`)
-- `Final Product/BlindAssistCompanion/app/build.gradle.kts` (modified: NDK `28.2.13676358`, `arm64-v8a` ABI filter, CMake `3.31.6`, 16 KB page flags, `useLegacyPackaging = false`)
+- `Final Product/BlindAssistCompanion/app/build.gradle.kts` (modified: NDK `28.2.13676358`, `arm64-v8a` ABI filter, CMake `3.31.6`, 16 KB page flags, `useLegacyPackaging = false`, `BUILD_COMMIT` / `BUILD_STAGE` `BuildConfig` fields)
 
 ### Domain, Data, DI, Application, UI, Tests
 - `domain/speech/WhisperModels.kt` (added)
@@ -78,7 +78,7 @@ Models are downloaded once on user action via HTTPS from official HuggingFace `g
 - `di/AppModule.kt` (modified: binds `WhisperModelManager`, `WhisperSpeechRecognitionEngine`, `OfflineSpeechToTextEngine`, `SpeechRecognitionManager`)
 - `BlindAssistApplication.kt` (modified: `onTrimMemory` Whisper unload guard)
 - `presentation/speech/SpeechDiagnosticsViewModel.kt` (modified: routing, mic arbitration, Whisper download/load/unload/transcribe/cancel actions)
-- `presentation/speech/SpeechDiagnosticsScreen.kt` (modified: preserves dark theme & screen-local `#80B8A8` / `#142822` accents while adding routing, model management, and transcription diagnostics)
+- `presentation/speech/SpeechDiagnosticsScreen.kt` (modified: preserves dark theme & screen-local `#80B8A8` / `#142822` accents while adding build identity row `App Build Identity`, routing, model management, and transcription diagnostics)
 - `app/src/test/java/com/example/blindassistcompanion/speech/WhisperIntegrationTest.kt` (added: 7 new unit tests)
 
 *(Existing global `Color.kt`, `Theme.kt`, and `PlaceholderOfflineWhisperEngine.kt` were preserved untouched.)*
@@ -94,8 +94,8 @@ Command executed cleanly after final code edits:
 ```
 - **Exit Code:** `0` (`BUILD SUCCESSFUL in 1m 20s`)
 - **APK Path:** `Final Product/BlindAssistCompanion/app/build/outputs/apk/debug/app-debug.apk`
-- **APK Size:** `40,072,841` bytes (~38.2 MiB)
-- **Native Shared Library (`libneuroedge_whisper.so`):** `2,872,248` bytes (~2.74 MiB stripped), ELF `LOAD` segment alignment = `0x4000` (16 KB)
+- **APK Size:** `40,217,772` bytes (~38.4 MiB)
+- **APK Native Library Entry Verified via Zip Inspection:** `lib/arm64-v8a/libneuroedge_whisper.so` (`2,872,248` bytes), ELF `LOAD` segment alignment = `0x4000` (16 KB)
 
 ### Unit Test Summary (`29 tests, 0 failures, 0 skipped`)
 - `CameraArchitectureTest`: 5 passed
@@ -108,44 +108,43 @@ Command executed cleanly after final code edits:
 
 ---
 
-## 6. Physical Device & Airplane-Mode Testing Status
+## 6. Physical Device Verification & Audit Findings
 
-### Observed ADB Connectivity Check
-Command executed: `adb devices -l` -> `List of devices attached` (no authorized physical Android device attached via USB at verification time).
+### 6.1 Root Cause of Stage 2E Screenshots & Device Install Verification
+When physical verification began (`2026-12-16 18:00`), `adb devices -l` showed Redmi Note 14 Pro 5G (`MF55HMXSYPVGJ7WK`, `model:24090RA29I`, `arm64-v8a`) connected with `lastUpdateTime=2026-12-16 12:22:45` (the earlier Stage 2E APK), explaining why `Whisper diagnostics still show NOT_INTEGRATED` appeared in the screenshots.
 
-Because no physical Redmi Note 14 Pro 5G was connected during Stage 2F final verification, physical benchmarks are **Pending User Physical Execution** and no metrics have been fabricated:
+Actions verified via ADB after rebuilding with visible `BuildConfig.BUILD_STAGE` / `BuildConfig.BUILD_COMMIT`:
+- **Installed via `adb install -r` (data preserved):** `Performing Streamed Install -> Success`
+- **Updated `lastUpdateTime`:** `2026-12-16 18:01:57` (`primaryCpuAbi=arm64-v8a`, `versionCode=1`, `targetSdk=36`)
+- **Live UI Hierarchy (`uiautomator dump`):** Confirmed `Speech & Audio Diagnostics` open on device showing `App Build Identity: v1.0 (Stage 2F / 1e37a8d)`, `Microphone (RECORD_AUDIO): Granted`, `Bluetooth (BLUETOOTH_CONNECT): Granted`, with `airplane_mode_on = 0` and `wifi_on = 1` ready for one-time `tiny-q5_1` download.
+- **Logcat Check:** Zero `AndroidRuntime` or `UnsatisfiedLinkError` exceptions observed after launch.
+- **UI Input Automation Limit on Device:** HyperOS blocked synthetic `adb shell input swipe` (`SecurityException: Injecting input events requires INJECT_EVENTS`), and physical speech tests require live human voice input, so on-device interaction beyond launch/inspection awaits user execution on the phone.
 
-| Benchmark Item | Status | Notes |
+### 6.2 DI & Main AI Assistant Audit (`AiAssistantUseCase.kt`)
+- **DI Bindings (`di/AppModule.kt`):** Confirmed `OfflineSpeechToTextEngine` and `WhisperSpeechRecognitionEngine` are both bound to `WhisperCppSpeechRecognitionEngine` (not `PlaceholderOfflineWhisperEngine`).
+- **Why Dashboard AI Assistant Reports `"Offline speech recognition is not configured yet."`:** Inspected `domain/scene/AiAssistantUseCase.kt` (lines 22–71). It still injects legacy `AudioRecorder` (`.m4a` recording) and `SarvamApiService` rather than `SpeechRecognitionManager` or `WhisperSpeechRecognitionEngine`. At lines 53–58, when `BuildConfig.SARVAM_API_KEY.isBlank()`, it immediately emits `"Offline speech recognition is not configured yet."`. Left untouched in Stage 2F per scope (no Gemma or assistant redesign during this stage).
+
+### 6.3 Physical Model Download & Airplane-Mode Benchmark Status
+Because HyperOS blocks `INJECT_EVENTS` and `run-as ... ls files/whisper_models` returned `No such file or directory` before user interaction, the physical model download and 30-sentence Airplane-Mode benchmark remain **Pending User Interactive Execution** on the connected Redmi:
+
+| Verification Milestone | Status | Notes |
 |---|---|---|
-| One-time `ggml-tiny-q5_1.bin` download & SHA-256 pass on Redmi | Pending physical run | Requires USB install + Wi-Fi once |
-| Airplane-Mode `en` (10 sentences: short, long, commands) | Pending physical run | Record cold/warm latency, RTF, accuracy |
-| Airplane-Mode `hi` (10 sentences, Devanagari output) | Pending physical run | Verify UTF-8 Devanagari script |
-| Airplane-Mode `mr` (10 sentences, Devanagari output) | Pending physical run | Verify UTF-8 Devanagari script |
-| Quiet vs. moderate noise comparison | Pending physical run | Evaluate whether `BASE_Q5_1` benchmark is needed |
-| Process RSS / PSS, CPU, thermal behavior & offline TTS coexistence | Pending physical run | Read directly in Whisper Diagnostics card |
+| Software compilation (`libneuroedge_whisper.so`, 16 KB ELF, 29 tests) | Verified | `assembleDebug testDebugUnitTest` exited `0` |
+| Redmi ADB `install -r` & live Stage 2F `Speech & Audio Diagnostics` launch | Verified | `lastUpdateTime=2026-12-16 18:01:57`, `Stage 2F / 1e37a8d` visible |
+| `ggml-tiny-q5_1.bin` (`32,152,673` bytes) download & SHA-256 verification on Redmi | Pending user tap | Tap **Download Model** while `wifi_on = 1` |
+| Airplane-Mode `en`, `hi`, `mr` (10 sentences each, Devanagari, quiet vs. noise) | Pending physical speech | Enable Airplane Mode + Wi-Fi OFF after model download |
+| Cold/warm init latency, transcription RTF, RSS/PSS, unload/reload & TTS coexistence | Pending physical speech | Values render live in Whisper Diagnostics card |
 
-### Exact Commands to Install & Run Physical Airplane-Mode Tests on Redmi
-1. Reconnect Redmi Note 14 Pro 5G via USB and verify USB Debugging authorization:
-   ```powershell
-   & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" devices -l
-   ```
-2. Install without clearing existing app data and launch:
-   ```powershell
-   & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r "Final Product\BlindAssistCompanion\app\build\outputs\apk\debug\app-debug.apk"
-   & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.example.blindassistcompanion/.MainActivity
-   ```
-3. Monitor Whisper native JNI logs in a terminal:
+### Exact User Test Steps on Connected Redmi (`MF55HMXSYPVGJ7WK`)
+1. Confirm **App Build Identity** shows `v1.0 (Stage 2F / 1e37a8d)` on the open **Speech & Audio Diagnostics** screen and scroll to **Whisper Offline STT & Local PCM Capture**.
+2. With Wi-Fi ON and variant `tiny-q5_1` selected (`30.7 MiB`), tap **Download Model** and wait until status reads **Model verified** (`32,152,673` bytes, SHA-256 verified). Do not download other models.
+3. **Turn Airplane Mode ON and Wi-Fi OFF.**
+4. Tap **Load Model** and record **Model Init Time (ms)**.
+5. Speak **10 sentences** in each language (`en-IN`, `hi-IN`, `mr-IN`) in quiet surroundings and moderate noise (`Record Speech` -> `Stop Recording` -> select language -> `Transcribe Last Recording`). Verify Devanagari output for `hi`/`mr`, cold vs. warm latency, RTF, process RSS/PSS memory, **Unload**/**Load** reload, **Cancel**, and **Speak Warning Template** offline TTS output.
+6. Capture device JNI logs over USB if needed:
    ```powershell
    & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" logcat -s NeuroEdgeWhisperJNI SpeechDiagnostics SpeechDiagnosticsVM
    ```
-4. **In-App Test Procedure:**
-   - Open **Speech & Audio Diagnostics**.
-   - Keep `tiny-q5_1` selected (with Wi-Fi enabled once) and tap **Download Model**; confirm state becomes **Model verified**.
-   - **Enable Airplane Mode and turn Wi-Fi OFF.**
-   - Tap **Load Model** and note **Model Init Time (ms)**.
-   - Test **10 sentences** in each language (`en-IN`, `hi-IN`, `mr-IN`) in quiet surroundings and moderate background noise: **Record Speech** -> **Stop Recording** -> select language (`en-IN` / `hi-IN` / `mr-IN`) -> **Transcribe Last Recording**.
-   - Verify Devanagari text rendering (`हिन्दी` / `मराठी`), latency, RTF, RSS/PSS memory, and **Speak Warning Template** offline TTS output coexistence.
-   - Optionally select `base-q5_1`, download once, and compare latency vs. accuracy if Tiny misses words.
 
 ---
 

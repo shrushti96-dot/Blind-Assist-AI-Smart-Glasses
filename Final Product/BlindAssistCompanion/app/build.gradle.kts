@@ -16,6 +16,15 @@ if (localPropertiesFile.exists()) {
 }
 val sarvamApiKey = localProperties.getProperty("SARVAM_API_KEY") ?: ""
 val geminiApiKey = localProperties.getProperty("GEMINI_API_KEY") ?: ""
+val gitCommitShort = runCatching {
+    val process = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+    process.inputStream.bufferedReader().readText().trim().takeIf {
+        process.waitFor() == 0 && it.isNotBlank()
+    }
+}.getOrNull() ?: "unknown"
 
 
 android {
@@ -30,6 +39,8 @@ android {
         versionName = "1.0"
         buildConfigField("String", "SARVAM_API_KEY", "\"$sarvamApiKey\"")
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
+        buildConfigField("String", "BUILD_COMMIT", "\"$gitCommitShort\"")
+        buildConfigField("String", "BUILD_STAGE", "\"Stage 2F\"")
         ndk {
             abiFilters += "arm64-v8a"
         }
