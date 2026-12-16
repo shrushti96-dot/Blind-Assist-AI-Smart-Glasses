@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
@@ -114,6 +115,9 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
     private val _lastTranscript = MutableStateFlow<String?>(null)
     override val lastTranscript: StateFlow<String?> = _lastTranscript.asStateFlow()
 
+    private val _lastRecognitionLatencyMs = MutableStateFlow<Long?>(null)
+    override val lastRecognitionLatencyMs: StateFlow<Long?> = _lastRecognitionLatencyMs.asStateFlow()
+
     private val _lastRecognitionErrorCode = MutableStateFlow<Int?>(null)
     override val lastRecognitionErrorCode: StateFlow<Int?> = _lastRecognitionErrorCode.asStateFlow()
 
@@ -141,6 +145,8 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
     private var activeFocusRequest: AudioFocusRequest? = null
     private val pendingLocaleChecks = ArrayDeque<String>()
     private var isSupportCheckRunning = false
+    private var recognitionStartElapsedMs: Long = 0L
+    private var speechEndElapsedMs: Long = 0L
 
     init {
         refreshEnvironmentStatus()
@@ -356,6 +362,8 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                     _activeListeningLocale.value = localeTag
                     _lastRecognitionErrorCode.value = null
                     _lastRecognitionErrorMessage.value = null
+                    _lastRecognitionLatencyMs.value = null
+                    speechEndElapsedMs = 0L
                 }
 
                 override fun onBeginningOfSpeech() {}
@@ -363,9 +371,14 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {
                     _isListeningOffline.value = false
+                    speechEndElapsedMs = SystemClock.elapsedRealtime()
                 }
 
                 override fun onError(error: Int) {
+                    val ref = if (speechEndElapsedMs > 0L) speechEndElapsedMs else recognitionStartElapsedMs
+                    _lastRecognitionLatencyMs.value = if (ref > 0L) {
+                        (SystemClock.elapsedRealtime() - ref).coerceAtLeast(0L)
+                    } else null
                     _isListeningOffline.value = false
                     _activeListeningLocale.value = null
                     _lastRecognitionErrorCode.value = error
@@ -378,6 +391,10 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                 }
 
                 override fun onResults(results: Bundle?) {
+                    val ref = if (speechEndElapsedMs > 0L) speechEndElapsedMs else recognitionStartElapsedMs
+                    _lastRecognitionLatencyMs.value = if (ref > 0L) {
+                        (SystemClock.elapsedRealtime() - ref).coerceAtLeast(0L)
+                    } else null
                     _isListeningOffline.value = false
                     _activeListeningLocale.value = null
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -399,6 +416,8 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
+            recognitionStartElapsedMs = SystemClock.elapsedRealtime()
+            speechEndElapsedMs = 0L
             recognizer.startListening(intent)
         }
     }

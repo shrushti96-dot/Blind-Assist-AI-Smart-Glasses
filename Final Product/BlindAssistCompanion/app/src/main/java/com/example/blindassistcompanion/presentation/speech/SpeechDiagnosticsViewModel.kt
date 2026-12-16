@@ -37,6 +37,7 @@ data class SpeechDiagnosticsUiState(
     val isListeningOffline: Boolean = false,
     val activeListeningLocale: String? = null,
     val lastTranscript: String? = null,
+    val lastRecognitionLatencyMs: Long? = null,
     val lastRecognitionErrorCode: Int? = null,
     val lastRecognitionErrorMessage: String? = null,
     val pcmRecorderState: PcmRecorderState = PcmRecorderState.IDLE,
@@ -95,10 +96,11 @@ class SpeechDiagnosticsViewModel(
     private val recognitionResultFlow = combine(
         diagnosticsRepository.activeListeningLocale,
         diagnosticsRepository.lastTranscript,
+        diagnosticsRepository.lastRecognitionLatencyMs,
         diagnosticsRepository.lastRecognitionErrorCode,
         diagnosticsRepository.lastRecognitionErrorMessage
-    ) { activeLocale, transcript, errCode, errMsg ->
-        RecognitionResultSnapshot(activeLocale, transcript, errCode, errMsg)
+    ) { activeLocale, transcript, latencyMs, errCode, errMsg ->
+        RecognitionResultSnapshot(activeLocale, transcript, latencyMs, errCode, errMsg)
     }
 
     private val pcmFlow = combine(
@@ -136,6 +138,7 @@ class SpeechDiagnosticsViewModel(
             isListeningOffline = recEnv.listening,
             activeListeningLocale = recRes.activeLocale,
             lastTranscript = recRes.transcript,
+            lastRecognitionLatencyMs = recRes.latencyMs,
             lastRecognitionErrorCode = recRes.errCode,
             lastRecognitionErrorMessage = recRes.errMsg,
             pcmRecorderState = pcm.state,
@@ -256,6 +259,7 @@ class SpeechDiagnosticsViewModel(
     private data class RecognitionResultSnapshot(
         val activeLocale: String?,
         val transcript: String?,
+        val latencyMs: Long?,
         val errCode: Int?,
         val errMsg: String?
     )

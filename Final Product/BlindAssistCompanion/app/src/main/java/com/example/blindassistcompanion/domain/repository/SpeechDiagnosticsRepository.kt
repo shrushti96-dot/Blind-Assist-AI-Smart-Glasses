@@ -14,6 +14,7 @@ interface SpeechDiagnosticsRepository {
     val isListeningOffline: StateFlow<Boolean>
     val activeListeningLocale: StateFlow<String?>
     val lastTranscript: StateFlow<String?>
+    val lastRecognitionLatencyMs: StateFlow<Long?>
     val lastRecognitionErrorCode: StateFlow<Int?>
     val lastRecognitionErrorMessage: StateFlow<String?>
 

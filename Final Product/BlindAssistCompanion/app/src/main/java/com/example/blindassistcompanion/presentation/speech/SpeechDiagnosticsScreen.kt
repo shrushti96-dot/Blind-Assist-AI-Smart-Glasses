@@ -312,6 +312,11 @@ fun SpeechDiagnosticsScreen(
                         fontSize = 12.sp
                     )
                     Text(
+                        text = "Recognition latency: ${uiState.lastRecognitionLatencyMs?.let { "$it ms" } ?: "Not measured"}",
+                        color = Color(0xFF9095A6),
+                        fontSize = 12.sp
+                    )
+                    Text(
                         text = "Error code: ${uiState.lastRecognitionErrorCode?.toString() ?: "None"}",
                         color = Color(0xFF9095A6),
                         fontSize = 12.sp
