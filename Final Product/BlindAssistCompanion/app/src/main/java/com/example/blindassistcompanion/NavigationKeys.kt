@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object Main : NavKey
 @Serializable data object DeviceStatus : NavKey
+@Serializable data object Settings : NavKey
 @Serializable data object SpeechDiagnostics : NavKey
 @Serializable data object Faces : NavKey
 @Serializable data object AddFamily : NavKey

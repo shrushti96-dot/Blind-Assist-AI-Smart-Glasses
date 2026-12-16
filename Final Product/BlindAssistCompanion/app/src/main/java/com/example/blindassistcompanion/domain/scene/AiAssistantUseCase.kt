@@ -1,121 +1,198 @@
 package com.example.blindassistcompanion.domain.scene
 
 import android.content.Context
-import com.example.blindassistcompanion.BuildConfig
-import com.example.blindassistcompanion.data.sarvam.SarvamApiService
-import com.example.blindassistcompanion.data.tts.AndroidTtsRepositoryImpl
-import com.example.blindassistcompanion.domain.repository.AudioRecorder
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
+import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
+import com.example.blindassistcompanion.domain.repository.WhisperModelManager
+import com.example.blindassistcompanion.domain.speech.OfflineSetupRequiredException
+import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
-import okhttp3.RequestBody.Companion.asRequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import javax.inject.Inject
 
-class AiAssistantUseCase @Inject constructor(
-    @ApplicationContext private val context: Context,
+class AiAssistantUseCase(
+    private val cacheDirProvider: () -> File,
     private val cameraRepository: CameraRepository,
     private val generativeAiRepository: GenerativeAiRepository,
     private val ttsRepository: TtsRepository,
-    private val localTts: AndroidTtsRepositoryImpl,
-    private val audioRecorder: AudioRecorder,
-    private val sarvamApi: SarvamApiService
+    private val ttsPreferencesRepository: TtsPreferencesRepository,
+    private val speechRecognitionManager: SpeechRecognitionManager,
+    private val whisperModelManager: WhisperModelManager
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        cameraRepository: CameraRepository,
+        generativeAiRepository: GenerativeAiRepository,
+        ttsRepository: TtsRepository,
+        ttsPreferencesRepository: TtsPreferencesRepository,
+        speechRecognitionManager: SpeechRecognitionManager,
+        whisperModelManager: WhisperModelManager
+    ) : this(
+        cacheDirProvider = { context.cacheDir },
+        cameraRepository = cameraRepository,
+        generativeAiRepository = generativeAiRepository,
+        ttsRepository = ttsRepository,
+        ttsPreferencesRepository = ttsPreferencesRepository,
+        speechRecognitionManager = speechRecognitionManager,
+        whisperModelManager = whisperModelManager
+    )
+
     operator fun invoke(): Flow<SceneDescriptionState> = flow {
-        emit(SceneDescriptionState.Listening)
+        val locale = ttsPreferencesRepository.preferences.value.preferredLocale
 
-        val audioFile = File(context.cacheDir, "user_prompt.m4a")
-        audioRecorder.startRecording(audioFile)
-        // Allow Bluetooth SCO Voice Call channel to stabilize before cueing user
-        delay(1500)
-        localTts.speak("Listening")
-        delay(3500)
-        audioRecorder.stopRecording()
+        try {
+            val isOnlineNow = speechRecognitionManager.refreshConnectivity()
+            val hasOfflineWhisper = whisperModelManager.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1)
 
-        emit(SceneDescriptionState.FetchingImage)
-        val frameResult = cameraRepository.captureLatestFrame()
-        val imageBytes = if (frameResult.isFailure) {
-            ttsRepository.speak("Camera disconnected, answering from audio only.")
-            ByteArray(0)
-        } else {
-            frameResult.getOrThrow().imageBytes
-        }
-
-        emit(SceneDescriptionState.AnalyzingScene)
-
-        if (BuildConfig.SARVAM_API_KEY.isBlank()) {
-            val msg = "Offline speech recognition is not configured yet."
-            ttsRepository.speak(msg)
-            emit(SceneDescriptionState.Error(msg))
-            return@flow
-        }
-
-        val requestFile = audioFile.asRequestBody("audio/mp4".toMediaType())
-        val body = MultipartBody.Part.createFormData("file", audioFile.name, requestFile)
-        val model = "saaras:v3".toRequestBody("text/plain".toMediaType())
-        val languageCodeBody = "unknown".toRequestBody("text/plain".toMediaType())
-
-        val sttResponse = try {
-            sarvamApi.transcribeSpeech(body, model, languageCode = languageCodeBody)
-        } catch (e: Exception) {
-            ttsRepository.speak("Speech transcription failed.")
-            emit(SceneDescriptionState.Error("Speech transcription failed: ${e.localizedMessage}"))
-            return@flow
-        }
-
-        if (!generativeAiRepository.isConfigured) {
-            val msg = "AI assistant model is not configured."
-            ttsRepository.speak(msg)
-            emit(SceneDescriptionState.Error(msg))
-            return@flow
-        }
-
-        val transcriptText = sttResponse.transcript
-        val detectedLanguageCode = sttResponse.languageCode ?: "en-IN"
-        val languageName = when (detectedLanguageCode) {
-            "hi-IN", "hi" -> "Hindi"
-            "mr-IN", "mr" -> "Marathi"
-            else -> "English"
-        }
-
-        val promptForGemini = """
-            You are an assistive AI for a visually impaired person. Describe the attached image to answer the user's question.
-
-            The user asked: "$transcriptText"
-            The user's language is: $languageName
-
-            CRITICAL RULES:
-            1. You MUST formulate your entire response in $languageName. Do not use any other language.
-            2. Keep it EXTREMELY short (maximum 2 sentences).
-            3. Prioritize obstacles, people, vehicles, doors, stairs, crossings, and entrances.
-            4. Do not use conversational phrases or filler words.
-            5. Do not use bullet points or lists.
-            6. Do not explain what the image contains in detail, just answer the question directly.
-        """.trimIndent()
-
-        val descriptionResult = generativeAiRepository.askAssistant(imageBytes, promptForGemini)
-        if (descriptionResult.isFailure) {
-            val errorMsg = descriptionResult.exceptionOrNull()?.localizedMessage ?: ""
-            val friendlyMessage = if (errorMsg.contains("quota", ignoreCase = true) || errorMsg.contains("429")) {
-                "The daily limit for the AI Assistant has been reached. Please try again later."
-            } else {
-                "AI Assistant encountered an error."
+            // Early friendly prompt only if offline and Whisper isn't set up (and EN native isn't guaranteed)
+            if (!isOnlineNow && !hasOfflineWhisper && locale != SupportedTtsLocale.EN_IN) {
+                val setupMsg = localizedSetupMessage(locale)
+                speakSafely(setupMsg, locale.tag)
+                emit(SceneDescriptionState.Error(setupMsg))
+                return@flow
             }
-            ttsRepository.speak(friendlyMessage)
-            emit(SceneDescriptionState.Error(friendlyMessage))
-            return@flow
-        }
 
-        val description = descriptionResult.getOrThrow()
-        emit(SceneDescriptionState.Speaking)
-        ttsRepository.speak(description)
-        emit(SceneDescriptionState.Success(description))
+            // Speak "Listening" cue BEFORE starting mic capture so assistant does not transcribe itself.
+            speakSafely(localizedListeningCue(locale), locale.tag)
+            emit(SceneDescriptionState.Listening)
+
+            val wavFile = File(cacheDirProvider(), "assistant_question_pcm16.wav")
+            val speechResult = speechRecognitionManager.recognizeSingleUtterance(locale, wavFile)
+            if (speechResult.isFailure) {
+                val err = speechResult.exceptionOrNull()
+                val msg = when (err) {
+                    is OfflineSetupRequiredException -> localizedSetupMessage(locale)
+                    is InterruptedException -> localizedCancelledMessage(locale)
+                    else -> localizedSpeechErrorMessage(locale, err?.message)
+                }
+                speakSafely(msg, locale.tag)
+                emit(SceneDescriptionState.Error(msg))
+                return@flow
+            }
+
+            val recognized = speechResult.getOrThrow()
+            val transcriptText = recognized.transcript
+            emit(SceneDescriptionState.AnalyzingScene)
+
+            val frameResult = cameraRepository.captureLatestFrame()
+            val imageBytes = frameResult.getOrNull()?.imageBytes ?: ByteArray(0)
+            val cameraConnected = imageBytes.isNotEmpty()
+
+            val onlineForVisualAi = speechRecognitionManager.refreshConnectivity()
+            val responseText: String = if (onlineForVisualAi && generativeAiRepository.isConfigured) {
+                val languageName = when (locale) {
+                    SupportedTtsLocale.HI_IN -> "Hindi"
+                    SupportedTtsLocale.MR_IN -> "Marathi"
+                    SupportedTtsLocale.EN_IN -> "English"
+                }
+                val promptForGemini = """
+                    You are an assistive AI for a visually impaired person. Answer the user's question concisely using the attached camera image if provided.
+
+                    The user asked: "$transcriptText"
+                    The user's language is: $languageName
+
+                    CRITICAL RULES:
+                    1. You MUST formulate your entire response in $languageName. Do not use any other language.
+                    2. Keep it EXTREMELY short (maximum 2 sentences).
+                    3. Prioritize obstacles, people, vehicles, doors, stairs, crossings, and entrances.
+                    4. If no camera image is available, answer honestly without inventing visual observations.
+                """.trimIndent()
+
+                val aiRes = generativeAiRepository.askAssistant(imageBytes, promptForGemini)
+                aiRes.getOrElse { err ->
+                    val errMsg = err.localizedMessage ?: ""
+                    if (errMsg.contains("quota", ignoreCase = true) || errMsg.contains("429")) {
+                        "Cloud AI quota reached. Heard (${recognized.providerLabel}): \"$transcriptText\"."
+                    } else {
+                        localizedOfflineVisualLimitation(locale, transcriptText, cameraConnected)
+                    }
+                }
+            } else {
+                // Honest offline response: never fabricates camera scene descriptions.
+                localizedOfflineVisualLimitation(locale, transcriptText, cameraConnected)
+            }
+
+            emit(SceneDescriptionState.Speaking)
+            speakSafely(responseText, locale.tag)
+            emit(SceneDescriptionState.Success(responseText))
+        } catch (ce: CancellationException) {
+            speechRecognitionManager.stopActiveRecognition()
+            ttsRepository.stop()
+            speechRecognitionManager.notifyTtsSpeaking(false)
+            throw ce
+        } catch (t: Throwable) {
+            val msg = localizedSpeechErrorMessage(locale, t.localizedMessage)
+            speakSafely(msg, locale.tag)
+            emit(SceneDescriptionState.Error(msg))
+        }
+    }
+
+    fun cancelActiveInteraction() {
+        speechRecognitionManager.stopActiveRecognition()
+        ttsRepository.stop()
+        speechRecognitionManager.notifyTtsSpeaking(false)
+    }
+
+    private suspend fun speakSafely(text: String, localeTag: String) {
+        speechRecognitionManager.notifyTtsSpeaking(true)
+        try {
+            ttsRepository.speakAndAwait(text, localeTag)
+        } finally {
+            speechRecognitionManager.notifyTtsSpeaking(false)
+        }
+    }
+
+    private fun localizedListeningCue(locale: SupportedTtsLocale): String = when (locale) {
+        SupportedTtsLocale.EN_IN -> "Listening."
+        SupportedTtsLocale.HI_IN -> "सुन रहा हूँ।"
+        SupportedTtsLocale.MR_IN -> "ऐकत आहे."
+    }
+
+    private fun localizedCancelledMessage(locale: SupportedTtsLocale): String = when (locale) {
+        SupportedTtsLocale.EN_IN -> "Cancelled."
+        SupportedTtsLocale.HI_IN -> "रद्द किया गया।"
+        SupportedTtsLocale.MR_IN -> "रद्द केले."
+    }
+
+    private fun localizedSetupMessage(locale: SupportedTtsLocale): String = when (locale) {
+        SupportedTtsLocale.EN_IN -> "One-time offline speech setup required."
+        SupportedTtsLocale.HI_IN -> "एक बार का ऑफलाइन स्पीच सेटअप आवश्यक है।"
+        SupportedTtsLocale.MR_IN -> "एकदाच ऑफलाइन स्पीच सेटअप आवश्यक आहे."
+    }
+
+    private fun localizedSpeechErrorMessage(locale: SupportedTtsLocale, detail: String?): String {
+        val base = when (locale) {
+            SupportedTtsLocale.EN_IN -> "Could not recognize speech."
+            SupportedTtsLocale.HI_IN -> "आवाज समझ में नहीं आई।"
+            SupportedTtsLocale.MR_IN -> "आवाज ओळखता आला नाही."
+        }
+        return if (!detail.isNullOrBlank()) "$base $detail" else base
+    }
+
+    private fun localizedOfflineVisualLimitation(
+        locale: SupportedTtsLocale,
+        transcript: String,
+        cameraConnected: Boolean
+    ): String = when (locale) {
+        SupportedTtsLocale.EN_IN -> {
+            val camNote = if (cameraConnected) "" else " Camera is disconnected."
+            "Heard: \"$transcript\".$camNote Offline visual AI is not integrated yet."
+        }
+        SupportedTtsLocale.HI_IN -> {
+            val camNote = if (cameraConnected) "" else " कैमरा डिस्कनेक्ट है।"
+            "सुना गया: \"$transcript\"।$camNote ऑफलाइन विजुअल एआई अभी एकीकृत नहीं है।"
+        }
+        SupportedTtsLocale.MR_IN -> {
+            val camNote = if (cameraConnected) "" else " कॅमेरा डिस्कनेक्ट आहे."
+            "ऐकले: \"$transcript\".$camNote ऑफलाइन व्हिज्युअल एआय अद्याप जोडलेले नाही."
+        }
     }
 }

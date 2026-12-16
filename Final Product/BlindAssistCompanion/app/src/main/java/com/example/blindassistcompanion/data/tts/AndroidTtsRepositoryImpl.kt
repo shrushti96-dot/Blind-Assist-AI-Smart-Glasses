@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
@@ -12,12 +13,18 @@ import com.example.blindassistcompanion.domain.speech.OfflineVoiceSelector
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsVoiceInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
 
 /**
  * Primary offline-first speech synthesis engine using Android native TextToSpeech.
@@ -33,6 +40,7 @@ class AndroidTtsRepositoryImpl @Inject constructor(
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
+    private val utteranceWaiters = ConcurrentHashMap<String, CancellableContinuation<Unit>>()
 
     private val _offlineAvailability = MutableStateFlow<Map<String, OfflineVoiceAvailability>>(emptyMap())
     val offlineAvailability: StateFlow<Map<String, OfflineVoiceAvailability>> = _offlineAvailability.asStateFlow()
@@ -51,6 +59,21 @@ class AndroidTtsRepositoryImpl @Inject constructor(
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .build()
             tts?.setAudioAttributes(attrs)
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    utteranceId?.let { utteranceWaiters.remove(it)?.resume(Unit) }
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    utteranceId?.let { utteranceWaiters.remove(it)?.resume(Unit) }
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    utteranceId?.let { utteranceWaiters.remove(it)?.resume(Unit) }
+                }
+            })
             isInitialized = true
             refreshOfflineAvailability()
             applyPreferencesForLocale(ttsPreferencesRepository.preferences.value.preferredLocale.tag)
@@ -81,8 +104,32 @@ class AndroidTtsRepositoryImpl @Inject constructor(
     }
 
     override fun speakInLocale(text: String, localeTag: String) {
+        enqueueUtterance(text, localeTag, utteranceId = "tts_${System.currentTimeMillis()}")
+    }
+
+    override suspend fun speakAndAwait(text: String, localeTag: String?) {
+        val targetTag = localeTag ?: ttsPreferencesRepository.preferences.value.preferredLocale.tag
         val engine = tts ?: return
         if (!isInitialized || text.isBlank()) return
+        val utteranceId = "tts_await_${System.nanoTime()}"
+        withTimeoutOrNull(4_000L) {
+            suspendCancellableCoroutine { cont ->
+                utteranceWaiters[utteranceId] = cont
+                cont.invokeOnCancellation { utteranceWaiters.remove(utteranceId) }
+                val queued = enqueueUtterance(text, targetTag, utteranceId)
+                if (!queued) {
+                    utteranceWaiters.remove(utteranceId)
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
+        }
+        // Small acoustic settle buffer so trailing speaker echo does not enter the mic.
+        delay(120L)
+    }
+
+    private fun enqueueUtterance(text: String, localeTag: String, utteranceId: String): Boolean {
+        val engine = tts ?: return false
+        if (!isInitialized || text.isBlank()) return false
 
         val prefs = ttsPreferencesRepository.preferences.value.normalized()
         engine.setSpeechRate(prefs.speechRate)
@@ -92,7 +139,7 @@ class AndroidTtsRepositoryImpl @Inject constructor(
         if (offlineVoice == null) {
             _lastMissingVoiceWarning.value =
                 "Offline voice pack missing for $localeTag; online TTS fallback disabled."
-            return
+            return false
         }
 
         _lastMissingVoiceWarning.value = null
@@ -100,10 +147,14 @@ class AndroidTtsRepositoryImpl @Inject constructor(
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
         }
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "tts_${System.currentTimeMillis()}")
+        val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        return rc == TextToSpeech.SUCCESS
     }
 
     override fun stop() {
+        utteranceWaiters.keys.forEach { key ->
+            utteranceWaiters.remove(key)?.resume(Unit)
+        }
         if (isInitialized) {
             tts?.stop()
         }

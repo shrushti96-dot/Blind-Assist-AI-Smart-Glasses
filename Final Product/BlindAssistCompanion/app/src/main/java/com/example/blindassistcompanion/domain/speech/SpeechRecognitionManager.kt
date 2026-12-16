@@ -11,7 +11,8 @@ enum class SpeechEngineSelection(val label: String) {
 
 enum class SpeechEngineType(val label: String) {
     ANDROID_ON_DEVICE("Android On-Device"),
-    WHISPER_OFFLINE("Whisper.cpp Offline")
+    WHISPER_OFFLINE("Whisper.cpp Offline"),
+    SARVAM_ONLINE("Sarvam Cloud Online")
 }
 
 enum class ActiveMicOwner(val label: String) {
@@ -20,6 +21,26 @@ enum class ActiveMicOwner(val label: String) {
     LOCAL_PCM_RECORDER("PCM AudioRecorder"),
     TTS_SPEAKING("TextToSpeech Output")
 }
+
+enum class NormalAssistantStatus(val label: String) {
+    ASSISTANT_READY("Assistant ready"),
+    LISTENING("Listening"),
+    PROCESSING("Processing"),
+    ONLINE_MODE("Online mode"),
+    OFFLINE_MODE("Offline mode"),
+    ONE_TIME_SETUP_REQUIRED("One-time setup required"),
+    FEATURE_UNAVAILABLE("Feature unavailable")
+}
+
+class OfflineSetupRequiredException(message: String) : IllegalStateException(message)
+
+data class HybridSpeechResult(
+    val transcript: String,
+    val localeTag: String,
+    val engineType: SpeechEngineType,
+    val providerLabel: String,
+    val isOnline: Boolean
+)
 
 data class SpeechRouteDecision(
     val localeTag: String,
@@ -110,6 +131,7 @@ interface WhisperSpeechRecognitionEngine : OfflineSpeechToTextEngine {
     val isTranscribing: StateFlow<Boolean>
     val nativeSystemInfo: StateFlow<String>
 
+    suspend fun ensureLoaded(variant: WhisperModelVariant = WhisperModelVariant.TINY_Q5_1): Result<Long>
     suspend fun loadSelectedModel(): Result<Long>
     fun unloadModel()
     suspend fun transcribeWavFile(wavFile: File, language: WhisperSpeechLanguage): Result<WhisperTranscriptionResult>
@@ -126,9 +148,17 @@ interface SpeechRecognitionManager {
     val activeMicOwner: StateFlow<ActiveMicOwner>
     val lastRouteDecision: StateFlow<SpeechRouteDecision>
     val isWhisperOperational: StateFlow<Boolean>
+    val isInternetConnected: StateFlow<Boolean>
 
     fun setEngineSelection(selection: SpeechEngineSelection)
     fun evaluateRoute(localeTag: String, isNativeVerifiedOffline: Boolean): SpeechRouteDecision
+    fun refreshConnectivity(): Boolean
+    suspend fun recognizeSingleUtterance(
+        locale: SupportedTtsLocale,
+        outputWavFile: File
+    ): Result<HybridSpeechResult>
+    fun stopActiveRecognition()
+
     fun acquireMicForNativeStt(): Result<Unit>
     fun releaseNativeStt()
     fun acquireMicForPcmRecorder(): Result<Unit>

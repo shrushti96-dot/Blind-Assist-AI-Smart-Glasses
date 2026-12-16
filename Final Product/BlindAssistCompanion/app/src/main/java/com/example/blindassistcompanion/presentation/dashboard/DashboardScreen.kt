@@ -28,11 +28,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.blindassistcompanion.domain.model.CameraConnectionState
 import com.example.blindassistcompanion.domain.scene.SceneDescriptionState
+import com.example.blindassistcompanion.domain.speech.NormalAssistantStatus
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+
+private val DashboardAccentTeal = Color(0xFF80B8A8)
+private val DashboardTextOnAccent = Color(0xFF142822)
 
 @Composable
 fun DashboardScreen(
@@ -46,6 +56,17 @@ fun DashboardScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val sceneState by viewModel.sceneState.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshConnectivityAndModels()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val permissionsLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
@@ -146,14 +167,22 @@ fun DashboardScreen(
                     onDescribeSurroundings = { viewModel.describeSurroundings() }
                 )
 
-                QuickActionCard(
-                    QuickActionData(
-                        title = "Speech & audio diagnostics",
-                        subtitle = "Offline STT, PCM mic & TTS voices",
-                        icon = Icons.Rounded.RecordVoiceOver,
-                        color = Color(0xFFB39DDB),
-                        onClick = onNavigateToSpeechDiagnostics
-                    )
+                AssistantQuickControlCard(
+                    uiState = uiState,
+                    onSelectLocale = viewModel::setPreferredLanguage,
+                    onRunOneTimeSetup = viewModel::runOneTimeOfflineSetup,
+                    onStartListening = {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            permissionsLauncher.launch(
+                                arrayOf(
+                                    android.Manifest.permission.RECORD_AUDIO,
+                                    android.Manifest.permission.BLUETOOTH_CONNECT
+                                )
+                            )
+                        } else {
+                            permissionsLauncher.launch(arrayOf(android.Manifest.permission.RECORD_AUDIO))
+                        }
+                    }
                 )
 
                 NeuroEdgeCreditsCard()
@@ -161,9 +190,11 @@ fun DashboardScreen(
             }
 
             if (sceneState !is SceneDescriptionState.Idle) {
-                SceneDescriptionOverlay(sceneState = sceneState) {
-                    viewModel.resetSceneState()
-                }
+                SceneDescriptionOverlay(
+                    sceneState = sceneState,
+                    onStopOrCancel = { viewModel.stopOrCancelAssistant() },
+                    onDismiss = { viewModel.resetSceneState() }
+                )
             }
         }
     }
@@ -172,6 +203,7 @@ fun DashboardScreen(
 @Composable
 fun SceneDescriptionOverlay(
     sceneState: SceneDescriptionState,
+    onStopOrCancel: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     Box(
@@ -203,29 +235,60 @@ fun SceneDescriptionOverlay(
             ) {
                 when (sceneState) {
                     is SceneDescriptionState.Listening -> {
-                        Icon(Icons.Rounded.Mic, contentDescription = null, tint = Color(0xFFFF5252), modifier = Modifier.size(48.dp))
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Icon(Icons.Rounded.Mic, contentDescription = null, tint = DashboardAccentTeal, modifier = Modifier.size(48.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text("Listening...", color = Color.White, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(
+                            onClick = onStopOrCancel,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Stop listening and process or cancel" },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFD32F2F),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("Stop / Cancel", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                     is SceneDescriptionState.ConnectingToCamera -> {
-                        CircularProgressIndicator(color = Color(0xFF8E2DE2))
+                        CircularProgressIndicator(color = DashboardAccentTeal)
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("Connecting to camera...", color = Color.White, fontWeight = FontWeight.Medium)
                     }
                     is SceneDescriptionState.FetchingImage -> {
-                        CircularProgressIndicator(color = Color(0xFF8E2DE2))
+                        CircularProgressIndicator(color = DashboardAccentTeal)
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("Capturing image...", color = Color.White, fontWeight = FontWeight.Medium)
                     }
                     is SceneDescriptionState.AnalyzingScene -> {
-                        CircularProgressIndicator(color = Color(0xFF8E2DE2))
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text("Analyzing scene...", color = Color.White, fontWeight = FontWeight.Medium)
+                        CircularProgressIndicator(color = DashboardAccentTeal)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("Processing...", color = Color.White, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        OutlinedButton(
+                            onClick = onStopOrCancel,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .semantics { contentDescription = "Cancel assistant processing" }
+                        ) {
+                            Text("Cancel", color = Color.White)
+                        }
                     }
                     is SceneDescriptionState.Speaking -> {
-                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = Color(0xFF4FC3F7), modifier = Modifier.size(48.dp))
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text("Speaking description...", color = Color.White, fontWeight = FontWeight.Medium)
+                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = DashboardAccentTeal, modifier = Modifier.size(48.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("Speaking response...", color = Color.White, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        OutlinedButton(
+                            onClick = onStopOrCancel,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .semantics { contentDescription = "Stop spoken reply" }
+                        ) {
+                            Text("Stop Audio", color = Color.White)
+                        }
                     }
                     is SceneDescriptionState.Success -> {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4CAF50), modifier = Modifier.size(48.dp))
@@ -579,6 +642,144 @@ fun QuickActionCard(data: QuickActionData) {
                 tint = Color(0xFF4E515C),
                 modifier = Modifier.size(16.dp)
             )
+        }
+    }
+}
+
+@Composable
+fun AssistantQuickControlCard(
+    uiState: DashboardUiState,
+    onSelectLocale: (SupportedTtsLocale) -> Unit,
+    onRunOneTimeSetup: () -> Unit,
+    onStartListening: () -> Unit
+) {
+    val statusColor = when (uiState.assistantStatus) {
+        NormalAssistantStatus.ASSISTANT_READY -> DashboardAccentTeal
+        NormalAssistantStatus.LISTENING,
+        NormalAssistantStatus.PROCESSING -> Color(0xFFFFCC80)
+        NormalAssistantStatus.ONE_TIME_SETUP_REQUIRED -> Color(0xFFFFCC80)
+        NormalAssistantStatus.FEATURE_UNAVAILABLE -> Color(0xFFE57373)
+        else -> Color(0xFF9095A6)
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF2C2C3C), Color(0xFF161622))
+                ),
+                shape = RoundedCornerShape(24.dp)
+            ),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF13131D)),
+        shape = RoundedCornerShape(24.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Voice Assistant",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${uiState.assistantStatus.label} • ${uiState.modeStatus.label}",
+                        color = statusColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Button(
+                    onClick = onStartListening,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Activate voice assistant microphone" },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DashboardAccentTeal,
+                        contentColor = DashboardTextOnAccent
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Ask", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SupportedTtsLocale.entries.forEach { locale ->
+                    val selected = uiState.selectedLocale == locale
+                    Button(
+                        onClick = { onSelectLocale(locale) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
+                            .semantics {
+                                contentDescription = "Select assistant language ${locale.displayName}"
+                            },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (selected) DashboardAccentTeal else Color(0xFF2B2E42),
+                            contentColor = if (selected) DashboardTextOnAccent else Color.White
+                        )
+                    ) {
+                        Text(
+                            text = when (locale) {
+                                SupportedTtsLocale.EN_IN -> "English"
+                                SupportedTtsLocale.HI_IN -> "हिन्दी"
+                                SupportedTtsLocale.MR_IN -> "मराठी"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            if (uiState.isDownloadingOfflineModel) {
+                LinearProgressIndicator(
+                    progress = { uiState.offlineDownloadProgress },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = DashboardAccentTeal,
+                    trackColor = Color(0xFF2B2E42)
+                )
+                Text(
+                    text = "Downloading offline speech model...",
+                    color = DashboardAccentTeal,
+                    fontSize = 11.sp
+                )
+            } else if (uiState.needsOneTimeOfflineSetup) {
+                Button(
+                    onClick = onRunOneTimeSetup,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Download offline speech model once" },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2B2E42),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("One-time Offline Setup (31 MB)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                uiState.offlineSetupError?.let { err ->
+                    Text(text = err, color = Color(0xFFE57373), fontSize = 11.sp)
+                }
+            }
         }
     }
 }

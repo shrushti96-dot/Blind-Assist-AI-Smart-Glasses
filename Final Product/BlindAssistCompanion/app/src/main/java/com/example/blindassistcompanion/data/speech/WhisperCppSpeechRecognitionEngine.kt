@@ -183,6 +183,17 @@ class WhisperCppSpeechRecognitionEngine constructor(
     private val _nativeSystemInfo = MutableStateFlow("")
     override val nativeSystemInfo: StateFlow<String> = _nativeSystemInfo.asStateFlow()
 
+    override suspend fun ensureLoaded(variant: WhisperModelVariant): Result<Long> {
+        if (nativeHandle != 0L && _loadedVariant.value == variant) {
+            val cachedInit = modelManager.modelState.value.initLatencyMs ?: 0L
+            return Result.success(cachedInit)
+        }
+        if (modelManager.modelState.value.selectedVariant != variant) {
+            modelManager.selectVariant(variant)
+        }
+        return loadSelectedModel()
+    }
+
     override suspend fun loadSelectedModel(): Result<Long> = withContext(Dispatchers.IO) {
         engineMutex.withLock {
             val selected = modelManager.modelState.value.selectedVariant

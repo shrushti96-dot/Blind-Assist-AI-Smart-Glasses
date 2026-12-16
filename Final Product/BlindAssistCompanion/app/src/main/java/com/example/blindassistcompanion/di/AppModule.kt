@@ -20,9 +20,13 @@ import com.example.blindassistcompanion.data.repository.CameraRepositoryImpl
 import com.example.blindassistcompanion.data.repository.FamilyRepositoryImpl
 import com.example.blindassistcompanion.data.sarvam.SarvamApiService
 import com.example.blindassistcompanion.data.sos.AndroidSosPlatformGateway
+import com.example.blindassistcompanion.data.speech.AndroidNativeEnglishRecognizer
+import com.example.blindassistcompanion.data.speech.AndroidNetworkConnectivityChecker
 import com.example.blindassistcompanion.data.speech.AndroidSpeechDiagnosticsRepository
 import com.example.blindassistcompanion.data.speech.AndroidWhisperModelManager
 import com.example.blindassistcompanion.data.speech.DefaultSpeechRecognitionManager
+import com.example.blindassistcompanion.data.speech.NativeEnglishRecognizer
+import com.example.blindassistcompanion.data.speech.NetworkConnectivityChecker
 import com.example.blindassistcompanion.data.speech.WhisperCppSpeechRecognitionEngine
 import com.example.blindassistcompanion.data.tts.AndroidTtsRepositoryImpl
 import com.example.blindassistcompanion.data.tts.SharedPreferencesTtsPreferencesRepository
@@ -195,6 +199,18 @@ abstract class RepositoryModule {
     abstract fun bindOfflineSpeechToTextEngine(
         impl: WhisperCppSpeechRecognitionEngine
     ): OfflineSpeechToTextEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindNetworkConnectivityChecker(
+        impl: AndroidNetworkConnectivityChecker
+    ): NetworkConnectivityChecker
+
+    @Binds
+    @Singleton
+    abstract fun bindNativeEnglishRecognizer(
+        impl: AndroidNativeEnglishRecognizer
+    ): NativeEnglishRecognizer
 
     @Binds
     @Singleton

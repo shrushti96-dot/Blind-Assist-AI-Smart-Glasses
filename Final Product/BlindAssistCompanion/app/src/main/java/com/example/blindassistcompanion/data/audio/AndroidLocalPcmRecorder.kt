@@ -19,11 +19,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -32,6 +34,7 @@ import java.nio.ByteOrder
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 object WavHeaderUtil {
     const val HEADER_SIZE = 44
@@ -78,6 +81,8 @@ class AndroidLocalPcmRecorder @Inject constructor(
         const val SAMPLE_RATE_HZ = 16_000
         const val CHANNEL_COUNT = 1
         const val BITS_PER_SAMPLE = 16
+        private const val SPEECH_ONSET_RMS = 420.0
+        private const val SILENCE_THRESHOLD_RMS = 260.0
     }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -106,6 +111,8 @@ class AndroidLocalPcmRecorder @Inject constructor(
     private var bytesWritten: Long = 0L
     private var peakAmplitude: Int = 0
     private var startTimeMs: Long = 0L
+    @Volatile
+    private var latestChunkRms: Double = 0.0
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
@@ -194,6 +201,7 @@ class AndroidLocalPcmRecorder @Inject constructor(
 
             bytesWritten = 0L
             peakAmplitude = 0
+            latestChunkRms = 0.0
             startTimeMs = System.currentTimeMillis()
             activeOutputFile = outputWavFile
             audioRecord = recorder
@@ -210,15 +218,19 @@ class AndroidLocalPcmRecorder @Inject constructor(
                         val readSamples = recorder.read(shortBuf, 0, shortBuf.size)
                         if (readSamples > 0) {
                             var outIdx = 0
+                            var sumSq = 0.0
                             for (i in 0 until readSamples) {
                                 val sample = shortBuf[i]
-                                val amp = abs(sample.toInt())
+                                val sInt = sample.toInt()
+                                val amp = abs(sInt)
                                 if (amp > peakAmplitude) {
                                     peakAmplitude = amp
                                 }
-                                byteBuf[outIdx++] = (sample.toInt() and 0xFF).toByte()
-                                byteBuf[outIdx++] = ((sample.toInt() shr 8) and 0xFF).toByte()
+                                sumSq += sInt.toDouble() * sInt.toDouble()
+                                byteBuf[outIdx++] = (sInt and 0xFF).toByte()
+                                byteBuf[outIdx++] = ((sInt shr 8) and 0xFF).toByte()
                             }
+                            latestChunkRms = sqrt(sumSq / readSamples.toDouble())
                             fos.write(byteBuf, 0, readSamples * 2)
                             bytesWritten += (readSamples * 2).toLong()
                         } else if (readSamples < 0) {
@@ -288,6 +300,56 @@ class AndroidLocalPcmRecorder @Inject constructor(
             _lastError.value = msg
             _state.value = PcmRecorderState.ERROR
             Result.failure(e)
+        }
+    }
+
+    override suspend fun recordUtteranceAutoStop(
+        outputWavFile: File,
+        maxDurationMs: Long,
+        silenceTimeoutMs: Long,
+        noSpeechTimeoutMs: Long
+    ): Result<PcmRecordingResult> = withContext(Dispatchers.IO) {
+        val started = startRecording(outputWavFile)
+        if (started.isFailure) {
+            return@withContext Result.failure(
+                started.exceptionOrNull() ?: IllegalStateException("Failed to start PCM capture")
+            )
+        }
+
+        try {
+            val pollMs = 80L
+            var elapsedMs = 0L
+            var speechDetected = false
+            var silenceRunMs = 0L
+
+            while (_state.value == PcmRecorderState.RECORDING && elapsedMs < maxDurationMs) {
+                delay(pollMs)
+                elapsedMs += pollMs
+                val rms = latestChunkRms
+                if (rms >= SPEECH_ONSET_RMS) {
+                    speechDetected = true
+                    silenceRunMs = 0L
+                } else if (speechDetected && rms < SILENCE_THRESHOLD_RMS) {
+                    silenceRunMs += pollMs
+                    if (silenceRunMs >= silenceTimeoutMs) {
+                        break
+                    }
+                } else if (!speechDetected && elapsedMs >= noSpeechTimeoutMs) {
+                    break
+                }
+            }
+
+            if (_state.value == PcmRecorderState.RECORDING) {
+                stopRecording()
+            } else {
+                _lastRecording.value?.let { Result.success(it) }
+                    ?: Result.failure(IllegalStateException("Recording stopped before audio was captured."))
+            }
+        } catch (t: Throwable) {
+            if (_state.value == PcmRecorderState.RECORDING) {
+                stopRecording()
+            }
+            Result.failure(t)
         }
     }
 

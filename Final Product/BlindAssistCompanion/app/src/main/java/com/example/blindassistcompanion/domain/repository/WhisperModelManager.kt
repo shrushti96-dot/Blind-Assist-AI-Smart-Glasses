@@ -10,6 +10,8 @@ interface WhisperModelManager {
 
     fun selectVariant(variant: WhisperModelVariant)
     fun refreshInstalledModels()
+    fun hasVerifiedModel(variant: WhisperModelVariant = WhisperModelVariant.TINY_Q5_1): Boolean =
+        variant in modelState.value.installedVariants
     suspend fun downloadSelectedModel(): Result<File>
     fun cancelDownload()
     fun verifyModelFile(variant: WhisperModelVariant): Result<File>

@@ -14,6 +14,16 @@ interface LocalPcmRecorder {
 
     fun startRecording(outputWavFile: File): Result<Unit>
     fun stopRecording(): Result<PcmRecordingResult>
+    suspend fun recordUtteranceAutoStop(
+        outputWavFile: File,
+        maxDurationMs: Long = 10_000L,
+        silenceTimeoutMs: Long = 1_300L,
+        noSpeechTimeoutMs: Long = 4_500L
+    ): Result<PcmRecordingResult> {
+        val started = startRecording(outputWavFile)
+        if (started.isFailure) return Result.failure(started.exceptionOrNull()!!)
+        return stopRecording()
+    }
     fun playLastRecording(): Result<Unit>
     fun stopPlayback()
     fun release()

@@ -59,6 +59,8 @@ class AndroidWhisperModelManager private constructor(
     private var activeCall: Call? = null
     @Volatile
     private var loadedVariant: WhisperModelVariant? = null
+    private data class VerifiedFileStamp(val length: Long, val lastModified: Long, val sha256: String)
+    private val verifiedCache = HashMap<WhisperModelVariant, VerifiedFileStamp>()
 
     private val _modelState = MutableStateFlow(WhisperModelState())
     override val modelState: StateFlow<WhisperModelState> = _modelState.asStateFlow()
@@ -248,19 +250,34 @@ class AndroidWhisperModelManager private constructor(
     override fun verifyModelFile(variant: WhisperModelVariant): Result<File> {
         val file = modelFileFor(variant)
         if (!file.exists() || !file.isFile) {
+            synchronized(verifiedCache) { verifiedCache.remove(variant) }
             return Result.failure(IOException("Model file not downloaded: ${variant.fileName}"))
         }
         val size = file.length()
         if (size != variant.expectedBytes) {
+            synchronized(verifiedCache) { verifiedCache.remove(variant) }
             return Result.failure(
                 IOException("Model file size mismatch (${variant.fileName}): $size != ${variant.expectedBytes}")
             )
         }
+        val lastModified = file.lastModified()
+        val cached = synchronized(verifiedCache) { verifiedCache[variant] }
+        if (cached != null &&
+            cached.length == size &&
+            cached.lastModified == lastModified &&
+            cached.sha256.equals(variant.sha256, ignoreCase = true)
+        ) {
+            return Result.success(file)
+        }
         val sha = computeSha256(file)
         if (!sha.equals(variant.sha256, ignoreCase = true)) {
+            synchronized(verifiedCache) { verifiedCache.remove(variant) }
             return Result.failure(
                 IOException("Model checksum mismatch (${variant.fileName}): $sha != ${variant.sha256}")
             )
+        }
+        synchronized(verifiedCache) {
+            verifiedCache[variant] = VerifiedFileStamp(size, lastModified, sha)
         }
         return Result.success(file)
     }
