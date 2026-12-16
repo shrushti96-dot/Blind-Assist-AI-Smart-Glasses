@@ -23,6 +23,7 @@ import com.example.blindassistcompanion.data.sos.AndroidSosPlatformGateway
 import com.example.blindassistcompanion.data.speech.AndroidSpeechDiagnosticsRepository
 import com.example.blindassistcompanion.data.speech.PlaceholderOfflineWhisperEngine
 import com.example.blindassistcompanion.data.tts.AndroidTtsRepositoryImpl
+import com.example.blindassistcompanion.data.tts.SharedPreferencesTtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.AudioRecorder
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.FamilyRepository
@@ -30,6 +31,7 @@ import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
 import com.example.blindassistcompanion.domain.repository.SosPlatformGateway
 import com.example.blindassistcompanion.domain.repository.SpeechDiagnosticsRepository
+import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
 import com.example.blindassistcompanion.domain.speech.OfflineSpeechToTextEngine
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -110,6 +112,12 @@ object AppModule {
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindTtsPreferencesRepository(
+        impl: SharedPreferencesTtsPreferencesRepository
+    ): TtsPreferencesRepository
 
     @Binds
     @Singleton

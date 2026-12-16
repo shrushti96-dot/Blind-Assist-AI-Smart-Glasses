@@ -5,14 +5,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
 import com.example.blindassistcompanion.domain.repository.SpeechDiagnosticsRepository
+import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.speech.BluetoothAudioInspection
 import com.example.blindassistcompanion.domain.speech.LocaleSpeechCheck
 import com.example.blindassistcompanion.domain.speech.OfflineSpeechToTextEngine
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.PcmRecordingResult
 import com.example.blindassistcompanion.domain.speech.SpeechEngineStatus
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsLocaleTestResult
+import com.example.blindassistcompanion.domain.speech.TtsPreferences
 import com.example.blindassistcompanion.domain.speech.TtsVoiceInfo
+import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
+import com.example.blindassistcompanion.domain.speech.WarningTemplates
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +51,7 @@ data class SpeechDiagnosticsUiState(
     val offlineVoiceCount: Int = 0,
     val installedTtsVoices: List<TtsVoiceInfo> = emptyList(),
     val ttsLocaleResults: List<TtsLocaleTestResult> = emptyList(),
+    val ttsPreferences: TtsPreferences = TtsPreferences(),
     val bluetoothAudio: BluetoothAudioInspection = BluetoothAudioInspection(),
     val whisperInterfaceTestOutput: String? = null
 )
@@ -55,7 +61,8 @@ class SpeechDiagnosticsViewModel(
     private val cacheDirProvider: () -> File,
     private val diagnosticsRepository: SpeechDiagnosticsRepository,
     private val localPcmRecorder: LocalPcmRecorder,
-    private val whisperEngine: OfflineSpeechToTextEngine
+    private val whisperEngine: OfflineSpeechToTextEngine,
+    private val ttsPreferencesRepository: TtsPreferencesRepository
 ) : ViewModel() {
 
     @Inject
@@ -63,12 +70,14 @@ class SpeechDiagnosticsViewModel(
         @ApplicationContext context: Context,
         diagnosticsRepository: SpeechDiagnosticsRepository,
         localPcmRecorder: LocalPcmRecorder,
-        whisperEngine: OfflineSpeechToTextEngine
+        whisperEngine: OfflineSpeechToTextEngine,
+        ttsPreferencesRepository: TtsPreferencesRepository
     ) : this(
         cacheDirProvider = { context.cacheDir },
         diagnosticsRepository = diagnosticsRepository,
         localPcmRecorder = localPcmRecorder,
-        whisperEngine = whisperEngine
+        whisperEngine = whisperEngine,
+        ttsPreferencesRepository = ttsPreferencesRepository
     )
 
     private val _whisperInterfaceTestOutput = MutableStateFlow<String?>(null)
@@ -106,18 +115,19 @@ class SpeechDiagnosticsViewModel(
         diagnosticsRepository.isTtsReady,
         diagnosticsRepository.installedTtsVoices,
         diagnosticsRepository.ttsLocaleResults,
-        diagnosticsRepository.bluetoothAudioInspection,
-        _whisperInterfaceTestOutput
-    ) { ttsReady, voices, ttsLocales, btInfo, whisperOutput ->
-        TtsSnapshot(ttsReady, voices, ttsLocales.values.toList(), btInfo, whisperOutput)
+        ttsPreferencesRepository.preferences,
+        diagnosticsRepository.bluetoothAudioInspection
+    ) { ttsReady, voices, ttsLocales, prefs, btInfo ->
+        TtsSnapshot(ttsReady, voices, ttsLocales.values.toList(), prefs, btInfo)
     }
 
     val uiState: StateFlow<SpeechDiagnosticsUiState> = combine(
         recognitionFlow,
         recognitionResultFlow,
         pcmFlow,
-        ttsFlow
-    ) { recEnv, recRes, pcm, tts ->
+        ttsFlow,
+        _whisperInterfaceTestOutput
+    ) { recEnv, recRes, pcm, tts, whisperOutput ->
         SpeechDiagnosticsUiState(
             isRecognitionServiceAvailable = recEnv.serviceAvail,
             isOnDeviceRecognitionAvailable = recEnv.onDeviceAvail,
@@ -140,8 +150,9 @@ class SpeechDiagnosticsViewModel(
             offlineVoiceCount = tts.voices.count { !it.requiresNetwork && it.isInstalled },
             installedTtsVoices = tts.voices,
             ttsLocaleResults = tts.ttsLocales,
+            ttsPreferences = tts.prefs,
             bluetoothAudio = tts.btInfo,
-            whisperInterfaceTestOutput = tts.whisperOutput
+            whisperInterfaceTestOutput = whisperOutput
         )
     }.stateIn(
         scope = viewModelScope,
@@ -149,7 +160,8 @@ class SpeechDiagnosticsViewModel(
         initialValue = SpeechDiagnosticsUiState(
             whisperEngineName = whisperEngine.engineName,
             whisperStatus = whisperEngine.status.value,
-            whisperStatusDescription = whisperEngine.statusDescription
+            whisperStatusDescription = whisperEngine.statusDescription,
+            ttsPreferences = ttsPreferencesRepository.preferences.value
         )
     )
 
@@ -190,8 +202,30 @@ class SpeechDiagnosticsViewModel(
         }
     }
 
+    fun setPreferredLocale(locale: SupportedTtsLocale) {
+        ttsPreferencesRepository.setPreferredLocale(locale)
+    }
+
+    fun setSpeechRate(rate: Float) {
+        ttsPreferencesRepository.setSpeechRate(rate)
+    }
+
+    fun setPitch(pitch: Float) {
+        ttsPreferencesRepository.setPitch(pitch)
+    }
+
     fun testOfflineTts(localeTag: String) {
         diagnosticsRepository.testOfflineTtsSynthesis(localeTag)
+    }
+
+    fun testArbitraryOfflineTts(localeTag: String, sentence: String) {
+        diagnosticsRepository.testOfflineTtsSynthesis(localeTag, sentence)
+    }
+
+    fun speakWarningTemplateOffline(key: WarningTemplateKey = WarningTemplateKey.OBSTACLE_AHEAD) {
+        val locale = ttsPreferencesRepository.preferences.value.preferredLocale
+        val phrase = WarningTemplates.get(key, locale)
+        diagnosticsRepository.testOfflineTtsSynthesis(locale.tag, phrase)
     }
 
     fun stopTts() {
@@ -238,7 +272,7 @@ class SpeechDiagnosticsViewModel(
         val ttsReady: Boolean,
         val voices: List<TtsVoiceInfo>,
         val ttsLocales: List<TtsLocaleTestResult>,
-        val btInfo: BluetoothAudioInspection,
-        val whisperOutput: String?
+        val prefs: TtsPreferences,
+        val btInfo: BluetoothAudioInspection
     )
 }

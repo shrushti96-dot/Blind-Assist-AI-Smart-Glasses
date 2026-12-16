@@ -21,8 +21,11 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
 import com.example.blindassistcompanion.domain.repository.SpeechDiagnosticsRepository
+import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.speech.BluetoothAudioInspection
 import com.example.blindassistcompanion.domain.speech.LocaleSpeechCheck
+import com.example.blindassistcompanion.domain.speech.OfflineVoiceSelector
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsLocaleTestResult
 import com.example.blindassistcompanion.domain.speech.TtsVoiceInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -66,7 +69,8 @@ object SpeechErrorMapper {
 
 @Singleton
 class AndroidSpeechDiagnosticsRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val ttsPreferencesRepository: TtsPreferencesRepository
 ) : SpeechDiagnosticsRepository, TextToSpeech.OnInitListener {
 
     companion object {
@@ -505,19 +509,10 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
     }
 
     private fun findBestOfflineVoice(voices: List<TtsVoiceInfo>, targetLocale: Locale): TtsVoiceInfo? {
-        val exactOffline = voices.firstOrNull {
-            !it.requiresNetwork && it.isInstalled &&
-                it.localeTag.equals(targetLocale.toLanguageTag(), ignoreCase = true)
-        }
-        if (exactOffline != null) return exactOffline
-
-        return voices.firstOrNull {
-            !it.requiresNetwork && it.isInstalled &&
-                it.localeTag.startsWith(targetLocale.language, ignoreCase = true)
-        }
+        return OfflineVoiceSelector.selectBestOfflineVoice(voices, targetLocale.toLanguageTag())
     }
 
-    override fun testOfflineTtsSynthesis(localeTag: String) {
+    override fun testOfflineTtsSynthesis(localeTag: String, customText: String?) {
         val tts = diagnosticTts
         if (tts == null || !_isTtsReady.value) {
             updateTtsLocaleResult(localeTag) { it.copy(lastSynthesisStatus = "TTS engine not initialized") }
@@ -527,28 +522,34 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
         refreshTtsVoices()
         val locale = Locale.forLanguageTag(localeTag)
         val availCode = tts.isLanguageAvailable(locale)
-        if (availCode < TextToSpeech.LANG_AVAILABLE) {
+        val supportedLocale = SupportedTtsLocale.fromTag(localeTag)
+        val availability = OfflineVoiceSelector.evaluateAvailability(
+            voices = _installedTtsVoices.value,
+            locale = supportedLocale,
+            isLanguageAvailableInEngine = availCode >= TextToSpeech.LANG_AVAILABLE
+        )
+
+        if (!availability.hasInstalledOfflineVoice) {
             updateTtsLocaleResult(localeTag) {
                 it.copy(
                     languageAvailabilityCode = availCode,
                     languageAvailabilityLabel = SpeechErrorMapper.describeTtsLanguageStatus(availCode),
                     offlineVoiceAvailable = false,
-                    lastSynthesisStatus = "Blocked: ${SpeechErrorMapper.describeTtsLanguageStatus(availCode)} (no online fallback)"
+                    lastSynthesisStatus = "Blocked: ${availability.missingReason} (no online fallback)"
                 )
             }
             return
         }
 
-        val matchingOfflineInfo = findBestOfflineVoice(_installedTtsVoices.value, locale)
-        val offlineVoiceObj = matchingOfflineInfo?.let { info ->
-            tts.voices?.firstOrNull { it.name == info.name && !it.isNetworkConnectionRequired }
+        val offlineVoiceObj = availability.selectedVoiceName?.let { name ->
+            tts.voices?.firstOrNull { it.name == name && !it.isNetworkConnectionRequired }
         }
 
         if (offlineVoiceObj == null) {
             updateTtsLocaleResult(localeTag) {
                 it.copy(
                     offlineVoiceAvailable = false,
-                    lastSynthesisStatus = "Blocked: No installed offline voice for $localeTag (online fallback disabled)"
+                    lastSynthesisStatus = "Blocked: No installed non-network voice for $localeTag (online fallback disabled)"
                 )
             }
             return
@@ -561,11 +562,17 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
             return
         }
 
+        val prefs = ttsPreferencesRepository.preferences.value.normalized()
+        tts.setSpeechRate(prefs.speechRate)
+        tts.setPitch(prefs.pitch)
         tts.voice = offlineVoiceObj
+        @Suppress("DEPRECATION")
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
         }
-        val phrase = TEST_PHRASES[localeTag] ?: "Offline speech test."
+        val phrase = customText?.takeIf { it.isNotBlank() }
+            ?: TEST_PHRASES[localeTag]
+            ?: "Offline speech test."
         val speakResult = tts.speak(phrase, TextToSpeech.QUEUE_FLUSH, params, localeTag)
         if (speakResult == TextToSpeech.ERROR) {
             abandonAudioFocus()
@@ -581,7 +588,7 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                 it.copy(
                     offlineVoiceAvailable = true,
                     selectedVoiceName = offlineVoiceObj.name,
-                    lastSynthesisStatus = "Queued offline voice: ${offlineVoiceObj.name}"
+                    lastSynthesisStatus = "Queued offline voice: ${offlineVoiceObj.name} (rate=${prefs.speechRate}, pitch=${prefs.pitch})"
                 )
             }
         }

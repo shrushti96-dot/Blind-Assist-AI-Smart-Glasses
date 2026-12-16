@@ -1,18 +1,44 @@
 package com.example.blindassistcompanion.data.tts
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
+import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
+import com.example.blindassistcompanion.domain.speech.OfflineVoiceAvailability
+import com.example.blindassistcompanion.domain.speech.OfflineVoiceSelector
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.TtsVoiceInfo
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import javax.inject.Inject
-import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Singleton
 
+/**
+ * Primary offline-first speech synthesis engine using Android native TextToSpeech.
+ * Explicitly selects installed non-network voices for en-IN, hi-IN, and mr-IN,
+ * applies user language/rate/pitch preferences, and reports missing offline voices
+ * without silent online fallback.
+ */
+@Singleton
 class AndroidTtsRepositoryImpl @Inject constructor(
-    @ApplicationContext context: Context
+    @ApplicationContext context: Context,
+    private val ttsPreferencesRepository: TtsPreferencesRepository
 ) : TtsRepository, TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
+
+    private val _offlineAvailability = MutableStateFlow<Map<String, OfflineVoiceAvailability>>(emptyMap())
+    val offlineAvailability: StateFlow<Map<String, OfflineVoiceAvailability>> = _offlineAvailability.asStateFlow()
+
+    private val _lastMissingVoiceWarning = MutableStateFlow<String?>(null)
+    val lastMissingVoiceWarning: StateFlow<String?> = _lastMissingVoiceWarning.asStateFlow()
 
     init {
         tts = TextToSpeech(context, this)
@@ -20,23 +46,61 @@ class AndroidTtsRepositoryImpl @Inject constructor(
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale.US
-            
-            // Route TTS audio through the Voice Call stream for Bluetooth Headset compatibility
-            val attrs = android.media.AudioAttributes.Builder()
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            val attrs = AudioAttributes.Builder()
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .build()
             tts?.setAudioAttributes(attrs)
-            
             isInitialized = true
+            refreshOfflineAvailability()
+            applyPreferencesForLocale(ttsPreferencesRepository.preferences.value.preferredLocale.tag)
         }
     }
 
-    override fun speak(text: String) {
-        if (isInitialized) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, null)
+    fun refreshOfflineAvailability(): Map<String, OfflineVoiceAvailability> {
+        val engine = tts
+        if (engine == null || !isInitialized) {
+            return emptyMap()
         }
+        val voiceInfos = enumerateVoiceInfos(engine)
+        val availability = SupportedTtsLocale.entries.associate { locale ->
+            val langAvail = try {
+                engine.isLanguageAvailable(Locale.forLanguageTag(locale.tag)) >= TextToSpeech.LANG_AVAILABLE
+            } catch (_: Exception) {
+                false
+            }
+            locale.tag to OfflineVoiceSelector.evaluateAvailability(voiceInfos, locale, langAvail)
+        }
+        _offlineAvailability.value = availability
+        return availability
+    }
+
+    override fun speak(text: String) {
+        val preferredTag = ttsPreferencesRepository.preferences.value.preferredLocale.tag
+        speakInLocale(text, preferredTag)
+    }
+
+    override fun speakInLocale(text: String, localeTag: String) {
+        val engine = tts ?: return
+        if (!isInitialized || text.isBlank()) return
+
+        val prefs = ttsPreferencesRepository.preferences.value.normalized()
+        engine.setSpeechRate(prefs.speechRate)
+        engine.setPitch(prefs.pitch)
+
+        val offlineVoice = applyPreferencesForLocale(localeTag)
+        if (offlineVoice == null) {
+            _lastMissingVoiceWarning.value =
+                "Offline voice pack missing for $localeTag; online TTS fallback disabled."
+            return
+        }
+
+        _lastMissingVoiceWarning.value = null
+        @Suppress("DEPRECATION")
+        val params = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
+        }
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "tts_${System.currentTimeMillis()}")
     }
 
     override fun stop() {
@@ -48,5 +112,45 @@ class AndroidTtsRepositoryImpl @Inject constructor(
     override fun shutdown() {
         tts?.stop()
         tts?.shutdown()
+        isInitialized = false
+    }
+
+    private fun applyPreferencesForLocale(localeTag: String): Voice? {
+        val engine = tts ?: return null
+        val locale = Locale.forLanguageTag(localeTag)
+        val langAvail = try {
+            engine.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE
+        } catch (_: Exception) {
+            false
+        }
+        if (!langAvail) return null
+
+        val voiceInfos = enumerateVoiceInfos(engine)
+        val bestInfo = OfflineVoiceSelector.selectBestOfflineVoice(voiceInfos, localeTag) ?: return null
+        val bestVoice = engine.voices?.firstOrNull {
+            it.name == bestInfo.name && !it.isNetworkConnectionRequired
+        } ?: return null
+
+        engine.voice = bestVoice
+        return bestVoice
+    }
+
+    private fun enumerateVoiceInfos(engine: TextToSpeech): List<TtsVoiceInfo> {
+        val rawVoices = try {
+            engine.voices.orEmpty()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        return rawVoices.map { voice ->
+            val notInstalled = voice.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+            TtsVoiceInfo(
+                name = voice.name,
+                localeTag = voice.locale.toLanguageTag(),
+                requiresNetwork = voice.isNetworkConnectionRequired,
+                isInstalled = !notInstalled,
+                quality = voice.quality,
+                latency = voice.latency
+            )
+        }
     }
 }

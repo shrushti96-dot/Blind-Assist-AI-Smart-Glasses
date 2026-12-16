@@ -1,0 +1,58 @@
+package com.example.blindassistcompanion.data.tts
+
+import android.content.Context
+import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.TtsPreferences
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class SharedPreferencesTtsPreferencesRepository @Inject constructor(
+    @ApplicationContext context: Context
+) : TtsPreferencesRepository {
+
+    companion object {
+        private const val PREFS_NAME = "neuroedge_tts_preferences"
+        private const val KEY_LOCALE = "preferred_locale"
+        private const val KEY_RATE = "speech_rate"
+        private const val KEY_PITCH = "pitch"
+    }
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _preferences = MutableStateFlow(loadFromDisk())
+    override val preferences: StateFlow<TtsPreferences> = _preferences.asStateFlow()
+
+    private fun loadFromDisk(): TtsPreferences {
+        val localeTag = prefs.getString(KEY_LOCALE, SupportedTtsLocale.EN_IN.tag)
+        val rate = prefs.getFloat(KEY_RATE, 1.0f)
+        val pitch = prefs.getFloat(KEY_PITCH, 1.0f)
+        return TtsPreferences(
+            preferredLocale = SupportedTtsLocale.fromTag(localeTag),
+            speechRate = rate,
+            pitch = pitch
+        ).normalized()
+    }
+
+    override fun setPreferredLocale(locale: SupportedTtsLocale) {
+        prefs.edit().putString(KEY_LOCALE, locale.tag).apply()
+        _preferences.value = _preferences.value.copy(preferredLocale = locale).normalized()
+    }
+
+    override fun setSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(TtsPreferences.MIN_RATE, TtsPreferences.MAX_RATE)
+        prefs.edit().putFloat(KEY_RATE, clamped).apply()
+        _preferences.value = _preferences.value.copy(speechRate = clamped).normalized()
+    }
+
+    override fun setPitch(pitch: Float) {
+        val clamped = pitch.coerceIn(TtsPreferences.MIN_PITCH, TtsPreferences.MAX_PITCH)
+        prefs.edit().putFloat(KEY_PITCH, clamped).apply()
+        _preferences.value = _preferences.value.copy(pitch = clamped).normalized()
+    }
+}

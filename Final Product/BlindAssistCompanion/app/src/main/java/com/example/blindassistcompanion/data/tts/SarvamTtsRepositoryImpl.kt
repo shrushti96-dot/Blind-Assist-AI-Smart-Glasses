@@ -15,6 +15,10 @@ import java.io.File
 import java.io.FileOutputStream
 import javax.inject.Inject
 
+/**
+ * Optional online-only TTS provider (Sarvam AI).
+ * Not bound as the primary TtsRepository and never invoked silently when offline.
+ */
 class SarvamTtsRepositoryImpl @Inject constructor(
     @ApplicationContext private val context: Context,
     private val sarvamApi: SarvamApiService

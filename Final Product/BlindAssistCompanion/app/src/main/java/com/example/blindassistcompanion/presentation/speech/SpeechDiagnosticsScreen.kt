@@ -33,7 +33,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -62,6 +66,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.TtsPreferences
+import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
+import com.example.blindassistcompanion.domain.speech.WarningTemplates
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,6 +81,9 @@ fun SpeechDiagnosticsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     var showAllVoices by remember { mutableStateOf(false) }
+    var arbitrarySentence by remember {
+        mutableStateOf("Caution. Doorway ahead on your left.")
+    }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -192,6 +204,11 @@ fun SpeechDiagnosticsScreen(
             }
 
             DiagnosticSectionCard(title = "Android On-Device Speech Recognition") {
+                Text(
+                    text = "Verification status: Pending independent offline verification (not marked operational).",
+                    color = Color(0xFFFFCC80),
+                    fontSize = 12.sp
+                )
                 DiagnosticRow(
                     label = "SpeechRecognizer service",
                     value = if (uiState.isRecognitionServiceAvailable) "Available" else "Unavailable"
@@ -380,6 +397,129 @@ fun SpeechDiagnosticsScreen(
                         fontSize = 12.sp,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
+                }
+            }
+
+            DiagnosticSectionCard(title = "Primary TTS Preferences & Offline Controls") {
+                Text(
+                    text = "Primary engine: Android Native TextToSpeech (non-network voices). Sarvam TTS remains optional online-only.",
+                    color = Color(0xFF9095A6),
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Preferred Language",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SupportedTtsLocale.entries.forEach { locale ->
+                        val selected = uiState.ttsPreferences.preferredLocale == locale
+                        Button(
+                            onClick = { viewModel.setPreferredLocale(locale) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics {
+                                    contentDescription = "Select ${locale.displayName} as preferred voice language"
+                                },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) Color(0xFF4A00E0) else Color(0xFF232334)
+                            )
+                        ) {
+                            Text(locale.tag, fontSize = 12.sp, color = Color.White)
+                        }
+                    }
+                }
+
+                Text(
+                    text = String.format(Locale.US, "Speech Rate: %.2fx", uiState.ttsPreferences.speechRate),
+                    color = Color.White,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = uiState.ttsPreferences.speechRate,
+                    onValueChange = { viewModel.setSpeechRate(it) },
+                    valueRange = TtsPreferences.MIN_RATE..TtsPreferences.MAX_RATE,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Adjust speech rate between 0.5x and 2.0x"
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFFB39DDB),
+                        activeTrackColor = Color(0xFF4A00E0)
+                    )
+                )
+
+                Text(
+                    text = String.format(Locale.US, "Pitch: %.2fx", uiState.ttsPreferences.pitch),
+                    color = Color.White,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = uiState.ttsPreferences.pitch,
+                    onValueChange = { viewModel.setPitch(it) },
+                    valueRange = TtsPreferences.MIN_PITCH..TtsPreferences.MAX_PITCH,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Adjust speech pitch between 0.5x and 2.0x"
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFFB39DDB),
+                        activeTrackColor = Color(0xFF4A00E0)
+                    )
+                )
+
+                val activeLocale = uiState.ttsPreferences.preferredLocale
+                val sampleTemplate = WarningTemplates.get(WarningTemplateKey.OBSTACLE_AHEAD, activeLocale)
+                Text(
+                    text = "Warning template (${activeLocale.tag}): $sampleTemplate",
+                    color = Color(0xFF9095A6),
+                    fontSize = 12.sp
+                )
+                Button(
+                    onClick = { viewModel.speakWarningTemplateOffline(WarningTemplateKey.OBSTACLE_AHEAD) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics {
+                            contentDescription = "Speak multilingual warning template offline in ${activeLocale.displayName}"
+                        },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                ) {
+                    Text("Speak Warning Template (${activeLocale.tag})")
+                }
+
+                HorizontalDivider(color = Color(0xFF232334))
+
+                OutlinedTextField(
+                    value = arbitrarySentence,
+                    onValueChange = { arbitrarySentence = it },
+                    label = { Text("Arbitrary Offline Verification Sentence", color = Color(0xFF9095A6)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            contentDescription = "Enter any custom English, Hindi, or Marathi sentence to verify offline speech synthesis"
+                        },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color(0xFF8E2DE2),
+                        unfocusedBorderColor = Color(0xFF2C2C3C),
+                        focusedContainerColor = Color(0xFF0F0F16),
+                        unfocusedContainerColor = Color(0xFF0F0F16)
+                    )
+                )
+                Button(
+                    onClick = { viewModel.testArbitraryOfflineTts(activeLocale.tag, arbitrarySentence) },
+                    enabled = arbitrarySentence.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics {
+                            contentDescription = "Speak entered custom sentence offline in ${activeLocale.displayName}"
+                        },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                ) {
+                    Text("Speak Custom Sentence Offline (${activeLocale.tag})")
                 }
             }
 

@@ -39,17 +39,23 @@
 
 ### Added Files
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/domain/speech/SpeechDiagnosticsModels.kt`
+- `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/domain/speech/TtsSettingsAndTemplates.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/domain/repository/LocalPcmRecorder.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/domain/repository/SpeechDiagnosticsRepository.kt`
+- `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/domain/repository/TtsPreferencesRepository.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/data/audio/AndroidLocalPcmRecorder.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/data/speech/PlaceholderOfflineWhisperEngine.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/data/speech/AndroidSpeechDiagnosticsRepository.kt`
+- `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/data/tts/SharedPreferencesTtsPreferencesRepository.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/presentation/speech/SpeechDiagnosticsViewModel.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/presentation/speech/SpeechDiagnosticsScreen.kt`
 - `Final Product/BlindAssistCompanion/app/src/test/java/com/example/blindassistcompanion/speech/SpeechDiagnosticsTest.kt`
 
 ### Modified Files
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/di/AppModule.kt`
+- `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/domain/repository/TtsRepository.kt`
+- `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/data/tts/AndroidTtsRepositoryImpl.kt`
+- `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/data/tts/SarvamTtsRepositoryImpl.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/NavigationKeys.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/Navigation.kt`
 - `Final Product/BlindAssistCompanion/app/src/main/java/com/example/blindassistcompanion/presentation/dashboard/DashboardScreen.kt`
@@ -64,27 +70,46 @@
 
 - **Debug APK Build:**
   - Command: `.\gradlew.bat assembleDebug --no-daemon --stacktrace` (from `Final Product\BlindAssistCompanion`)
-  - Exit Code: `0` (`BUILD SUCCESSFUL in 1m 12s`)
+  - Exit Code: `0` (`BUILD SUCCESSFUL in 1m 15s`)
   - APK Path: `Final Product/BlindAssistCompanion/app/build/outputs/apk/debug/app-debug.apk`
-  - APK Size: `61,868,556` bytes (`59.00 MiB`)
+  - APK Size: `61,895,888` bytes (`59.03 MiB`)
 - **Unit Tests:**
   - Command: `.\gradlew.bat testDebugUnitTest --no-daemon --stacktrace` (from `Final Product\BlindAssistCompanion`)
-  - Exit Code: `0` (`BUILD SUCCESSFUL in 40s`)
-  - Total: `20` tests passed, `0` failures, `0` errors, `0` skipped:
+  - Exit Code: `0` (`BUILD SUCCESSFUL in 37s`)
+  - Total: `22` tests passed, `0` failures, `0` errors, `0` skipped:
     - `CameraArchitectureTest`: `5` passed
     - `DescribeSurroundingsAndAiTest`: `3` passed
     - `DashboardViewModelTest`: `3` passed
     - `SosViewModelTest`: `3` passed (including dry-run verification)
-    - `SpeechDiagnosticsTest`: `4` passed
+    - `SpeechDiagnosticsTest`: `6` passed (including `OfflineVoiceSelector`, `WarningTemplates`, `TtsPreferences`, arbitrary synthesis, and lifecycle cleanup)
     - `MainScreenViewModelTest`: `2` passed
 
 ---
 
-## 4. Physical Device Installation & Testing Commands (Redmi Note 14 Pro 5G)
+## 4. Confirmed Offline TTS Benchmark Results & Architecture Decisions (Redmi Note 14 Pro 5G)
+
+Physical testing on the **Redmi Note 14 Pro 5G** (Android 16, HyperOS 3) with Google's installed Android `TextToSpeech` engine offline:
+
+| Locale | Language | Offline Benchmark Result |
+| :--- | :--- | :--- |
+| `en-IN` | English (India) | **PASSED** (natural and clear offline speech) |
+| `hi-IN` | Hindi (India) | **PASSED** (natural and clear offline speech) |
+| `mr-IN` | Marathi (India) | **PASSED** (natural and clear offline speech) |
+
+### Resulting TTS Architecture Decisions
+1. **Primary TTS Engine:** Android native `TextToSpeech` (`AndroidTtsRepositoryImpl`) bound as `TtsRepository` in Hilt (`AppModule`), explicitly selecting installed non-network voices (`!isNetworkConnectionRequired && !KEY_FEATURE_NOT_INSTALLED`) for `en-IN`, `hi-IN`, and `mr-IN`.
+2. **No Extra TTS Models:** Additional TTS models (Kokoro, PocketTTS, Phonon) are **not** integrated at this stage.
+3. **Optional Online Provider:** `SarvamTtsRepositoryImpl` and `SarvamApiService` are preserved strictly as optional online-only providers and are never invoked silently when offline.
+4. **Missing-Voice Detection & User Controls:** `OfflineVoiceSelector` + `SharedPreferencesTtsPreferencesRepository` provide explicit missing-voice detection, offline availability status, persisted user language (`en-IN` / `hi-IN` / `mr-IN`), speech rate (`0.5x–2.0x`), pitch (`0.5x–2.0x`), grounded multilingual `WarningTemplates`, and arbitrary sentence offline testing inside `SpeechDiagnosticsScreen`.
+5. **Offline Speech Recognition Status:** Offline STT remains **unverified / pending** until independently verified on-device (Whisper remains `SpeechEngineStatus.NOT_INTEGRATED`).
+
+---
+
+## 5. Physical Device Installation & Testing Commands (Redmi Note 14 Pro 5G)
 
 Run from PowerShell (`Final Product\BlindAssistCompanion` or repo root) with USB Debugging enabled on the Redmi Note 14 Pro 5G:
 
-### 4.1 Verify Device Connection & Hardware Specs
+### 5.1 Verify Device Connection & Hardware Specs
 ```powershell
 adb devices -l
 adb shell getprop ro.product.model
@@ -96,13 +121,13 @@ adb shell cat /proc/meminfo | Select-String "MemTotal"
 adb shell df -h /data
 ```
 
-### 4.2 Install & Launch Debug APK
+### 5.2 Install & Launch Debug APK
 ```powershell
 adb install -r "Final Product\BlindAssistCompanion\app\build\outputs\apk\debug\app-debug.apk"
 adb shell am start -n com.example.blindassistcompanion/.MainActivity
 ```
 
-### 4.3 Airplane-Mode Verification Checklist on Redmi Note 14 Pro 5G
+### 5.3 Airplane-Mode Verification Checklist on Redmi Note 14 Pro 5G
 1. Enable **Airplane Mode** (Wi-Fi and mobile data OFF).
 2. Open **Blind Assist Companion** → verify Dashboard shows `Camera: Disconnected`, `Camera FPS: Unavailable`, `Camera latency: Unavailable`, `Battery: Unavailable`, `AI engine: Not configured`.
 3. Open **Speech & audio diagnostics**:
@@ -111,11 +136,12 @@ adb shell am start -n com.example.blindassistcompanion/.MainActivity
    - Tap **Listen en-IN** / **hi-IN** / **mr-IN** in Airplane Mode to verify on-device recognition behavior and confirm no silent online fallback occurs.
    - Tap **Start PCM Mic**, speak for 3–5 seconds, tap **Stop & Save**, and confirm non-zero `peak` amplitude and 16 kHz mono WAV sample count.
    - Tap **Check Whisper Interface Status** and confirm it reports `NOT_INTEGRATED`.
+   - Under **Primary TTS Preferences & Offline Controls**, select `en-IN`, `hi-IN`, and `mr-IN`, adjust **Speech Rate** and **Pitch**, tap **Speak Warning Template**, and enter arbitrary sentences in English, Hindi, and Marathi in **Arbitrary Offline Verification Sentence** → tap **Speak Custom Sentence Offline** to verify inside NeuroEdge with internet disabled.
    - Tap **Speak Offline Test** for `en-IN`, `hi-IN`, and `mr-IN` separately, and toggle **Show Voices** to inspect `Offline` vs `Network required` voices.
 4. Open **Emergency SOS** → enable **Dev SOS Dry-Run Mode** → tap **Run SOS Dry-Run Test (No Real SMS)** and confirm no SMS is sent while the dry-run summary displays.
-5. Enable **TalkBack** (Settings → Accessibility → TalkBack) and navigate **Speech & Audio Diagnostics** to confirm headings, buttons, and live regions read clearly.
+5. Enable **TalkBack** (Settings → Accessibility → TalkBack) and navigate **Speech & Audio Diagnostics** to confirm headings, buttons, sliders, and live regions read clearly.
 
-### 4.4 Capture Runtime Logs During Testing
+### 5.4 Capture Runtime Logs During Testing
 ```powershell
 adb logcat -c
 adb logcat -s AndroidRuntime SpeechRecognizer TextToSpeech AudioRecord

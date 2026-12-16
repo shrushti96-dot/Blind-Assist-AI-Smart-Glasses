@@ -29,7 +29,7 @@ interface SpeechDiagnosticsRepository {
     fun stopOfflineRecognitionTest()
 
     fun refreshTtsVoices()
-    fun testOfflineTtsSynthesis(localeTag: String)
+    fun testOfflineTtsSynthesis(localeTag: String, customText: String? = null)
     fun stopTts()
     fun release()
 }
