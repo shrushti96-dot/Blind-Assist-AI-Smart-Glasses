@@ -3,24 +3,25 @@ package com.example.blindassistcompanion.presentation.faces
 import androidx.camera.core.ImageProxy
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.blindassistcompanion.data.ml.FaceEmbeddingPipeline
+import com.example.blindassistcompanion.domain.model.CameraFrame
 import com.example.blindassistcompanion.domain.model.FaceAngle
+import com.example.blindassistcompanion.domain.model.FamilyMember
+import com.example.blindassistcompanion.domain.usecase.EnrollFaceUseCase
+import com.example.blindassistcompanion.domain.usecase.RequestEnrollmentFrameUseCase
 import com.google.mlkit.vision.face.Face
+import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
-import dagger.hilt.android.lifecycle.HiltViewModel
-import com.example.blindassistcompanion.domain.model.FamilyMember
-import com.example.blindassistcompanion.domain.usecase.EnrollFaceUseCase
-import com.example.blindassistcompanion.domain.usecase.SyncFamilyDatabaseUseCase
-import com.example.blindassistcompanion.data.ml.FaceEmbeddingPipeline
 
 @HiltViewModel
 class EnrollmentProgressViewModel @Inject constructor(
     private val faceEmbeddingPipeline: FaceEmbeddingPipeline,
     private val enrollFaceUseCase: EnrollFaceUseCase,
-    private val syncFamilyDatabaseUseCase: SyncFamilyDatabaseUseCase
+    private val requestEnrollmentFrameUseCase: RequestEnrollmentFrameUseCase
 ) : ViewModel() {
     private val requiredAngles = listOf(
         FaceAngle.FRONT,
@@ -29,7 +30,7 @@ class EnrollmentProgressViewModel @Inject constructor(
         FaceAngle.UP,
         FaceAngle.DOWN
     )
-    
+
     private val _currentAngleIndex = MutableStateFlow(0)
     val currentAngleIndex = _currentAngleIndex.asStateFlow()
 
@@ -42,9 +43,11 @@ class EnrollmentProgressViewModel @Inject constructor(
     private val _feedbackMessage = MutableStateFlow("Look straight ahead")
     val feedbackMessage = _feedbackMessage.asStateFlow()
 
+    val isFaceRecognitionModelReady: Boolean
+        get() = faceEmbeddingPipeline.isModelLoaded
+
     private var captureLock = false
-    
-    // Member details passed from previous screen
+
     private var memberName = ""
     private var memberRelationship = ""
     private var memberPhoneNumber = ""
@@ -59,11 +62,14 @@ class EnrollmentProgressViewModel @Inject constructor(
         emergencyPriority = priority
     }
 
+    suspend fun requestExternalCameraFrame(): Result<CameraFrame> {
+        return requestEnrollmentFrameUseCase()
+    }
+
     fun processFace(face: Face, imageProxy: ImageProxy, defaultMessage: String) {
         if (_enrollmentComplete.value || captureLock) return
 
         val currentRequiredAngle = requiredAngles[_currentAngleIndex.value]
-        
         val headEulerY = face.headEulerAngleY
         val headEulerX = face.headEulerAngleX
 
@@ -78,14 +84,13 @@ class EnrollmentProgressViewModel @Inject constructor(
         if (isValid) {
             _feedbackMessage.value = "Capture successful!"
             captureLock = true
-            
+
             viewModelScope.launch {
-                // Generate embedding for this angle
                 val embedding = faceEmbeddingPipeline.generateEmbedding(imageProxy, face)
                 collectedEmbeddings.add(embedding)
-                
-                delay(1000) 
-                
+
+                delay(1000)
+
                 if (_currentAngleIndex.value < requiredAngles.size - 1) {
                     _currentAngleIndex.value += 1
                     updatePromptForNextAngle()
@@ -107,12 +112,10 @@ class EnrollmentProgressViewModel @Inject constructor(
 
     private suspend fun finalizeEnrollment() {
         _isEnrolling.value = false
-        _feedbackMessage.value = "Processing and Saving..."
-        
-        // 1. Average embeddings
+        _feedbackMessage.value = "Saving locally..."
+
         val masterEmbedding = faceEmbeddingPipeline.aggregateEmbeddings(collectedEmbeddings)
-        
-        // 2. Create FamilyMember domain model
+
         val member = FamilyMember(
             uuid = java.util.UUID.randomUUID().toString(),
             name = memberName,
@@ -127,17 +130,15 @@ class EnrollmentProgressViewModel @Inject constructor(
             highestConfidence = 0f,
             lowestConfidence = 0f
         )
-        
-        // 3. Save to Room DB
+
         enrollFaceUseCase(member)
-        
-        // 4. Sync to Raspberry Pi
-        syncFamilyDatabaseUseCase(member)
-        
-        // 5. Memory Cleanup
         collectedEmbeddings.clear()
-        
-        _feedbackMessage.value = "Synced to Raspberry Pi!"
+
+        _feedbackMessage.value = if (faceEmbeddingPipeline.isModelLoaded) {
+            "Saved locally on device!"
+        } else {
+            "Saved contact locally (MobileFaceNet recognition pending)"
+        }
         delay(1000)
         _enrollmentComplete.value = true
     }

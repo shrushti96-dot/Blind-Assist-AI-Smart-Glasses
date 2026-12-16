@@ -2,22 +2,17 @@ package com.example.blindassistcompanion.presentation.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.blindassistcompanion.domain.model.CameraConnectionState
+import com.example.blindassistcompanion.domain.model.CameraSourceType
+import com.example.blindassistcompanion.domain.repository.CameraRepository
+import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
 import com.example.blindassistcompanion.domain.scene.AiAssistantUseCase
-import com.example.blindassistcompanion.domain.repository.PiCameraClient
-import com.example.blindassistcompanion.domain.model.ConnectionState
-import com.example.blindassistcompanion.domain.model.DeviceCommand
-import com.example.blindassistcompanion.domain.model.PiTelemetry
-import com.example.blindassistcompanion.domain.usecase.ObserveConnectionStateUseCase
-import com.example.blindassistcompanion.domain.usecase.ObservePiStatusUseCase
-import com.example.blindassistcompanion.domain.usecase.SendCommandUseCase
 import com.example.blindassistcompanion.domain.scene.DescribeSurroundingsUseCase
 import com.example.blindassistcompanion.domain.scene.SceneDescriptionState
-import com.example.blindassistcompanion.domain.usecase.RunDemoUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
@@ -25,102 +20,123 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class DashboardUiState(
-    val connectionState: ConnectionState = ConnectionState.Disconnected,
-    val telemetry: PiTelemetry? = null,
-    val isLoading: Boolean = true
-)
+    val cameraConnectionState: CameraConnectionState = CameraConnectionState.Disconnected,
+    val cameraSourceType: CameraSourceType = CameraSourceType.ESP32_WIFI,
+    val isSampleTestMode: Boolean = false,
+    val cameraStatusLabel: String = "Disconnected",
+    val cameraFpsLabel: String = "Unavailable",
+    val cameraLatencyLabel: String = "Unavailable",
+    val batteryLabel: String = "Unavailable",
+    val aiEngineLabel: String = "Not configured"
+) {
+    companion object {
+        fun from(
+            connectionState: CameraConnectionState,
+            sourceType: CameraSourceType,
+            isSampleMode: Boolean,
+            fps: Float?,
+            latencyMs: Long?,
+            isCloudAiConfigured: Boolean
+        ): DashboardUiState {
+            val cameraLabel = when (connectionState) {
+                is CameraConnectionState.Disconnected -> "Disconnected"
+                is CameraConnectionState.Connecting -> "Connecting"
+                is CameraConnectionState.Connected -> {
+                    if (isSampleMode) "Connected (Test Sample)" else "Connected"
+                }
+                is CameraConnectionState.Error -> "Error: ${connectionState.message}"
+            }
+            val fpsLabel = fps?.let { String.format("%.1f FPS", it) } ?: "Unavailable"
+            val latencyLabel = latencyMs?.let { "$it ms" } ?: "Unavailable"
+            val aiLabel = if (isCloudAiConfigured) {
+                "Local AI: Not configured | Gemini Cloud: Configured (optional)"
+            } else {
+                "Not configured"
+            }
+
+            return DashboardUiState(
+                cameraConnectionState = connectionState,
+                cameraSourceType = sourceType,
+                isSampleTestMode = isSampleMode,
+                cameraStatusLabel = cameraLabel,
+                cameraFpsLabel = fpsLabel,
+                cameraLatencyLabel = latencyLabel,
+                batteryLabel = "Unavailable",
+                aiEngineLabel = aiLabel
+            )
+        }
+    }
+}
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
-    observeConnectionStateUseCase: ObserveConnectionStateUseCase,
-    observePiStatusUseCase: ObservePiStatusUseCase,
-    private val sendCommandUseCase: SendCommandUseCase,
+    private val cameraRepository: CameraRepository,
+    private val generativeAiRepository: GenerativeAiRepository,
     private val describeSurroundingsUseCase: DescribeSurroundingsUseCase,
-    private val runDemoUseCase: RunDemoUseCase,
-    private val aiAssistantUseCase: AiAssistantUseCase,
-    private val piCameraClient: PiCameraClient
+    private val aiAssistantUseCase: AiAssistantUseCase
 ) : ViewModel() {
 
     private val _sceneState = MutableStateFlow<SceneDescriptionState>(SceneDescriptionState.Idle)
     val sceneState = _sceneState.asStateFlow()
 
-    private val _demoActive = MutableStateFlow(false)
-
-    private val _sosTriggerEvent = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(
-        replay = 1,
-        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    val uiState: StateFlow<DashboardUiState> = combine(
+        cameraRepository.connectionState,
+        cameraRepository.activeSourceType,
+        cameraRepository.isSampleMode,
+        cameraRepository.measuredFps,
+        cameraRepository.measuredLatencyMs
+    ) { connectionState, sourceType, isSampleMode, fps, latencyMs ->
+        DashboardUiState.from(
+            connectionState = connectionState,
+            sourceType = sourceType,
+            isSampleMode = isSampleMode,
+            fps = fps,
+            latencyMs = latencyMs,
+            isCloudAiConfigured = generativeAiRepository.isConfigured
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = DashboardUiState.from(
+            connectionState = CameraConnectionState.Disconnected,
+            sourceType = CameraSourceType.ESP32_WIFI,
+            isSampleMode = false,
+            fps = null,
+            latencyMs = null,
+            isCloudAiConfigured = generativeAiRepository.isConfigured
+        )
     )
-    val sosTriggerEvent = _sosTriggerEvent.asSharedFlow()
 
-    private var lastProcessedEvents: List<String> = emptyList()
-
-    init {
+    fun setSampleTestMode(enabled: Boolean) {
         viewModelScope.launch {
-            observePiStatusUseCase().collect { telemetry ->
-                val currentEvents = telemetry?.events ?: emptyList()
-                if (currentEvents != lastProcessedEvents) {
-                    lastProcessedEvents = currentEvents
-                    currentEvents.forEach { event ->
-                        when (event) {
-                            "SINGLE_CLICK" -> describeSurroundings()
-                            "DOUBLE_CLICK" -> askAiAssistant()
-                            "LONG_PRESS" -> triggerSos()
-                            "OBSTACLE_CLOSE" -> handleObstacleClose()
-                        }
-                    }
-                }
+            if (enabled) {
+                cameraRepository.selectSource(CameraSourceType.SAMPLE_IMAGE)
+                cameraRepository.connect()
+            } else {
+                cameraRepository.disconnect()
+                cameraRepository.selectSource(CameraSourceType.ESP32_WIFI)
             }
         }
     }
 
-    val uiState: StateFlow<DashboardUiState> = combine(
-        observeConnectionStateUseCase(),
-        observePiStatusUseCase(),
-        _demoActive
-    ) { connection, telemetry, isDemo ->
-        if (isDemo) {
-            // Spoof connection for demo
-            DashboardUiState(
-                connectionState = ConnectionState.Connected,
-                telemetry = PiTelemetry(
-                    batteryPercent = 100,
-                    batteryVoltage = 12.0f,
-                    cameraStatus = com.example.blindassistcompanion.domain.model.ComponentStatus.ACTIVE,
-                    tofStatus = com.example.blindassistcompanion.domain.model.ComponentStatus.ACTIVE,
-                    earbudStatus = com.example.blindassistcompanion.domain.model.ComponentStatus.ACTIVE,
-                    aiEngineStatus = com.example.blindassistcompanion.domain.model.ComponentStatus.ACTIVE,
-                    faceRecognitionStatus = com.example.blindassistcompanion.domain.model.ComponentStatus.ACTIVE,
-                    cpuTemperature = 45f,
-                    estimatedRuntimeMinutes = 180,
-                    uptimeSeconds = 3600L,
-                    inferenceFps = 15f,
-                    firmwareVersion = "v1.0-DEMO",
-                    lastAlert = "System initialized"
-                ),
-                isLoading = false
-            )
-        } else {
-            DashboardUiState(
-                connectionState = connection,
-                telemetry = telemetry,
-                isLoading = connection is ConnectionState.Connecting || connection is ConnectionState.Scanning
-            )
-        }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = DashboardUiState()
-    )
-
-    fun sendCommand(command: DeviceCommand) {
+    fun connectCamera() {
         viewModelScope.launch {
-            sendCommandUseCase(command)
+            cameraRepository.connect()
+        }
+    }
+
+    fun disconnectCamera() {
+        viewModelScope.launch {
+            cameraRepository.disconnect()
         }
     }
 
     fun describeSurroundings() {
-        if (_sceneState.value !is SceneDescriptionState.Idle && _sceneState.value !is SceneDescriptionState.Success && _sceneState.value !is SceneDescriptionState.Error) {
-            return // Already processing
+        if (_sceneState.value !is SceneDescriptionState.Idle &&
+            _sceneState.value !is SceneDescriptionState.Success &&
+            _sceneState.value !is SceneDescriptionState.Error
+        ) {
+            return
         }
         viewModelScope.launch {
             describeSurroundingsUseCase().collect { state ->
@@ -129,33 +145,12 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    private fun handleObstacleClose() {
-        if (_sceneState.value !is SceneDescriptionState.Idle && _sceneState.value !is SceneDescriptionState.Success && _sceneState.value !is SceneDescriptionState.Error) {
-            return // Already processing
-        }
-        viewModelScope.launch {
-            describeSurroundingsUseCase("WARNING: The ToF sensor has detected an obstacle very close to the user (less than 1 meter away). What is this object? Keep your answer to 1 short sentence.").collect { state ->
-                _sceneState.value = state
-            }
-        }
-    }
-
-    fun runDemo() {
-        if (_sceneState.value !is SceneDescriptionState.Idle && _sceneState.value !is SceneDescriptionState.Success && _sceneState.value !is SceneDescriptionState.Error) {
-            return // Already processing
-        }
-        viewModelScope.launch {
-            _demoActive.value = true
-            runDemoUseCase().collect { state ->
-                _sceneState.value = state
-            }
-            _demoActive.value = false
-        }
-    }
-
     fun askAiAssistant() {
-        if (_sceneState.value !is SceneDescriptionState.Idle && _sceneState.value !is SceneDescriptionState.Success && _sceneState.value !is SceneDescriptionState.Error) {
-            return // Already processing
+        if (_sceneState.value !is SceneDescriptionState.Idle &&
+            _sceneState.value !is SceneDescriptionState.Success &&
+            _sceneState.value !is SceneDescriptionState.Error
+        ) {
+            return
         }
         viewModelScope.launch {
             aiAssistantUseCase().collect { state ->
@@ -164,21 +159,7 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    fun triggerAiAssistantRemote() {
-        viewModelScope.launch {
-            piCameraClient.triggerAiRecording()
-            // The Pi will record audio, queue a DOUBLE_CLICK event, and our polling loop will catch it automatically!
-        }
-    }
-
-    private fun triggerSos() {
-        viewModelScope.launch {
-            _sosTriggerEvent.emit(Unit)
-        }
-    }
-
     fun resetSceneState() {
         _sceneState.value = SceneDescriptionState.Idle
     }
 }
-

@@ -1,6 +1,8 @@
 package com.example.blindassistcompanion.domain.usecase
 
+import com.example.blindassistcompanion.domain.model.CameraFrame
 import com.example.blindassistcompanion.domain.model.FamilyMember
+import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.FamilyRepository
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
@@ -17,6 +19,12 @@ class EnrollFaceUseCase @Inject constructor(
     suspend operator fun invoke(member: FamilyMember) {
         familyRepository.saveFamilyMember(member)
     }
+}
+
+class RequestEnrollmentFrameUseCase @Inject constructor(
+    private val cameraRepository: CameraRepository
+) {
+    suspend operator fun invoke(): Result<CameraFrame> = cameraRepository.captureLatestFrame()
 }
 
 class DeleteFamilyMemberUseCase @Inject constructor(

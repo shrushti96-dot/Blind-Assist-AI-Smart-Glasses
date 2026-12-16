@@ -10,6 +10,8 @@ import javax.inject.Inject
 import dagger.hilt.android.qualifiers.ApplicationContext
 
 interface FaceEmbeddingPipeline {
+    /** False until real MobileFaceNet LiteRT inference is integrated in a later stage. */
+    val isModelLoaded: Boolean
     suspend fun generateEmbedding(imageProxy: ImageProxy, face: Face): FloatArray
     fun aggregateEmbeddings(embeddings: List<FloatArray>): FloatArray
 }
@@ -17,6 +19,9 @@ interface FaceEmbeddingPipeline {
 class FaceEmbeddingPipelineImpl @Inject constructor(
     @ApplicationContext private val context: Context
 ) : FaceEmbeddingPipeline {
+
+    // Incomplete feature marker: MobileFaceNet model inference is not integrated yet (scheduled for Stage 5).
+    override val isModelLoaded: Boolean = false
 
     // Note: In MVP, MobileFaceNet requires a 112x112 cropped face bitmap.
     // TFLite integration code would normally instantiate an Interpreter here.

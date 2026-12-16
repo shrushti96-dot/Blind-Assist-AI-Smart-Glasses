@@ -40,6 +40,7 @@ fun MainNavigation() {
         }
         entry<DeviceStatus> {
             DeviceStatusScreen(
+                viewModel = hiltViewModel(),
                 onNavigateBack = { backStack.removeLastOrNull() }
             )
         }

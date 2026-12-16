@@ -1,47 +1,42 @@
 package com.example.blindassistcompanion.di
 
-import android.content.Context
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.Context
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.blindassistcompanion.BuildConfig
 import com.example.blindassistcompanion.data.ai.GeminiGenerativeAiRepositoryImpl
-import com.example.blindassistcompanion.data.ble.BleScannerImpl
+import com.example.blindassistcompanion.data.audio.BluetoothAudioRecorderImpl
+import com.example.blindassistcompanion.data.camera.AndroidSampleFrameProvider
+import com.example.blindassistcompanion.data.camera.SampleFrameProvider
 import com.example.blindassistcompanion.data.local.AppDatabase
 import com.example.blindassistcompanion.data.local.FamilyDao
-import com.example.blindassistcompanion.data.ml.FaceEmbeddingPipelineImpl
-import com.example.blindassistcompanion.data.remote.PiCameraClientImpl
-import com.example.blindassistcompanion.data.repository.BleRepositoryImpl
-import com.example.blindassistcompanion.data.repository.FamilyRepositoryImpl
-import com.example.blindassistcompanion.data.repository.DeviceRepositoryImpl
-import com.example.blindassistcompanion.data.repository.HotspotRepositoryImpl
-import com.example.blindassistcompanion.data.tts.PiTtsRepositoryImpl
-import com.example.blindassistcompanion.domain.repository.BleRepository
-import com.example.blindassistcompanion.domain.repository.FamilyRepository
-import com.example.blindassistcompanion.domain.repository.DeviceRepository
-import com.example.blindassistcompanion.domain.repository.HotspotRepository
-import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
-import com.example.blindassistcompanion.domain.repository.TtsRepository
-import com.example.blindassistcompanion.domain.repository.PiCameraClient
 import com.example.blindassistcompanion.data.ml.FaceEmbeddingPipeline
-import com.example.blindassistcompanion.domain.repository.AudioRecorder
-import com.example.blindassistcompanion.data.audio.BluetoothAudioRecorderImpl
+import com.example.blindassistcompanion.data.ml.FaceEmbeddingPipelineImpl
+import com.example.blindassistcompanion.data.repository.CameraRepositoryImpl
+import com.example.blindassistcompanion.data.repository.FamilyRepositoryImpl
 import com.example.blindassistcompanion.data.sarvam.SarvamApiService
-import com.example.blindassistcompanion.data.tts.SarvamTtsRepositoryImpl
-import com.example.blindassistcompanion.BuildConfig
+import com.example.blindassistcompanion.data.sos.AndroidSosPlatformGateway
+import com.example.blindassistcompanion.data.tts.AndroidTtsRepositoryImpl
+import com.example.blindassistcompanion.domain.repository.AudioRecorder
+import com.example.blindassistcompanion.domain.repository.CameraRepository
+import com.example.blindassistcompanion.domain.repository.FamilyRepository
+import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
+import com.example.blindassistcompanion.domain.repository.SosPlatformGateway
+import com.example.blindassistcompanion.domain.repository.TtsRepository
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
-import kotlinx.serialization.json.Json
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
-import retrofit2.Retrofit
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import retrofit2.Retrofit
 import javax.inject.Singleton
 
 @Module
@@ -62,8 +57,8 @@ object AppModule {
             AppDatabase::class.java,
             "blind_assist_db"
         )
-        .addMigrations(MIGRATION_1_2)
-        .build()
+            .addMigrations(MIGRATION_1_2)
+            .build()
     }
 
     @Provides
@@ -85,14 +80,16 @@ object AppModule {
         val json = Json { ignoreUnknownKeys = true }
         val contentType = "application/json".toMediaType()
 
+        // No HTTP body or header logging so subscription keys and audio payloads are never exposed in logs.
         val client = OkHttpClient.Builder()
             .addInterceptor { chain ->
-                val request = chain.request().newBuilder()
-                    .addHeader("api-subscription-key", BuildConfig.SARVAM_API_KEY)
-                    .build()
-                chain.proceed(request)
+                val requestBuilder = chain.request().newBuilder()
+                val key = BuildConfig.SARVAM_API_KEY
+                if (key.isNotBlank()) {
+                    requestBuilder.addHeader("api-subscription-key", key)
+                }
+                chain.proceed(requestBuilder.build())
             }
-            .addInterceptor(HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BODY })
             .build()
 
         return Retrofit.Builder()
@@ -111,7 +108,7 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindTtsRepository(
-        impl: PiTtsRepositoryImpl
+        impl: AndroidTtsRepositoryImpl
     ): TtsRepository
 
     @Binds
@@ -122,33 +119,21 @@ abstract class RepositoryModule {
 
     @Binds
     @Singleton
-    abstract fun bindPiCameraClient(
-        impl: PiCameraClientImpl
-    ): PiCameraClient
+    abstract fun bindSampleFrameProvider(
+        impl: AndroidSampleFrameProvider
+    ): SampleFrameProvider
+
+    @Binds
+    @Singleton
+    abstract fun bindCameraRepository(
+        impl: CameraRepositoryImpl
+    ): CameraRepository
 
     @Binds
     @Singleton
     abstract fun bindFamilyRepository(
         impl: FamilyRepositoryImpl
     ): FamilyRepository
-
-    @Binds
-    @Singleton
-    abstract fun bindDeviceRepository(
-        impl: DeviceRepositoryImpl
-    ): DeviceRepository
-
-    @Binds
-    @Singleton
-    abstract fun bindHotspotRepository(
-        impl: HotspotRepositoryImpl
-    ): HotspotRepository
-
-    @Binds
-    @Singleton
-    abstract fun bindBleRepository(
-        impl: BleRepositoryImpl
-    ): BleRepository
 
     @Binds
     @Singleton
@@ -161,4 +146,10 @@ abstract class RepositoryModule {
     abstract fun bindGenerativeAiRepository(
         impl: GeminiGenerativeAiRepositoryImpl
     ): GenerativeAiRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSosPlatformGateway(
+        impl: AndroidSosPlatformGateway
+    ): SosPlatformGateway
 }

@@ -178,7 +178,7 @@ fun FamilyDetailsScreen(
             AlertDialog(
                 onDismissRequest = { showDeleteConfirm = false },
                 title = { Text("Delete ${member?.name}?", fontWeight = FontWeight.Bold) },
-                text = { Text("This will permanently remove their face embedding from the device and the Raspberry Pi.") },
+                text = { Text("This will permanently remove their profile and stored face data from this device.") },
                 confirmButton = {
                     TextButton(
                         onClick = {
