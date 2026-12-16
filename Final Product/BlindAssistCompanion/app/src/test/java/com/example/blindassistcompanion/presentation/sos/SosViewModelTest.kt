@@ -93,4 +93,32 @@ class SosViewModelTest {
         assertFalse(viewModel.isSosTriggered.value)
         assertEquals("No emergency contacts configured", viewModel.statusMessage.value)
     }
+
+    @Test
+    fun triggerSos_inDryRunMode_neverContactsRealEmergencyNumbers() = runTest {
+        val contacts = listOf(
+            FamilyMember("1", "Mom", "Mother", "+911234567890", true, FloatArray(0), 0L, 0L, 0, 0f, 0f, 0f)
+        )
+        var smsInvokeCount = 0
+        val gateway = object : SosPlatformGateway {
+            override suspend fun getLastKnownLocation(): SosLocation = SosLocation(18.5204, 73.8567)
+            override fun sendSms(phoneNumber: String, message: String): Result<Unit> {
+                smsInvokeCount++
+                return Result.success(Unit)
+            }
+        }
+        val tts = RecordingTts()
+        val viewModel = SosViewModel(FakeFamilyRepository(contacts), tts, gateway)
+
+        viewModel.setDryRunMode(true)
+        assertTrue(viewModel.isDryRunMode.value)
+
+        viewModel.triggerSos()
+        advanceUntilIdle()
+
+        assertEquals(0, smsInvokeCount)
+        assertFalse(viewModel.isSosTriggered.value)
+        assertTrue(viewModel.statusMessage.value.contains("DRY-RUN"))
+        assertTrue(viewModel.dryRunSummary.value?.contains("Mom") == true)
+    }
 }

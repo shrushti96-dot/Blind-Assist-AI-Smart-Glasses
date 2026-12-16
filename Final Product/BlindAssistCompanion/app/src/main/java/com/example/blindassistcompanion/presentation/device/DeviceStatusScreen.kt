@@ -55,6 +55,7 @@ import com.example.blindassistcompanion.presentation.dashboard.DashboardViewMode
 @Composable
 fun DeviceStatusScreen(
     viewModel: DashboardViewModel = hiltViewModel(),
+    onNavigateToSpeechDiagnostics: () -> Unit = {},
     onNavigateBack: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -63,6 +64,7 @@ fun DeviceStatusScreen(
         onToggleSampleMode = viewModel::setSampleTestMode,
         onConnectCamera = viewModel::connectCamera,
         onDisconnectCamera = viewModel::disconnectCamera,
+        onNavigateToSpeechDiagnostics = onNavigateToSpeechDiagnostics,
         onNavigateBack = onNavigateBack
     )
 }
@@ -74,6 +76,7 @@ fun DeviceStatusContent(
     onToggleSampleMode: (Boolean) -> Unit,
     onConnectCamera: () -> Unit,
     onDisconnectCamera: () -> Unit,
+    onNavigateToSpeechDiagnostics: () -> Unit = {},
     onNavigateBack: () -> Unit
 ) {
     Scaffold(
@@ -217,6 +220,13 @@ fun DeviceStatusContent(
                         ) {
                             Text("Disconnect", color = Color.White)
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onNavigateToSpeechDiagnostics,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Open Speech & Audio Diagnostics", color = Color.White)
                     }
                 }
             }

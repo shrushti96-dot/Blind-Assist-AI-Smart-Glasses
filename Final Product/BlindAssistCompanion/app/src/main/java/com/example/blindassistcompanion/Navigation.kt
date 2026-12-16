@@ -18,6 +18,7 @@ import com.example.blindassistcompanion.presentation.faces.EnrollmentProgressScr
 import com.example.blindassistcompanion.presentation.faces.EnrollmentProgressViewModel
 import com.example.blindassistcompanion.presentation.faces.FamilyDetailsScreen
 import com.example.blindassistcompanion.presentation.faces.FamilyListScreen
+import com.example.blindassistcompanion.presentation.speech.SpeechDiagnosticsScreen
 
 @Composable
 fun MainNavigation() {
@@ -32,14 +33,22 @@ fun MainNavigation() {
           DashboardScreen(
               viewModel = hiltViewModel(),
               onNavigateToDeviceStatus = { backStack.add(DeviceStatus) },
-              onNavigateToSettings = { /* TODO */ },
-              onNavigateToAssistant = { /* TODO */ },
+              onNavigateToSpeechDiagnostics = { backStack.add(SpeechDiagnostics) },
+              onNavigateToSettings = { backStack.add(SpeechDiagnostics) },
+              onNavigateToAssistant = { /* Handled via Dashboard quick action */ },
               onNavigateToFaces = { backStack.add(Faces) },
               onNavigateToSos = { autoTrigger -> backStack.add(Sos(autoTrigger)) }
           )
         }
         entry<DeviceStatus> {
             DeviceStatusScreen(
+                viewModel = hiltViewModel(),
+                onNavigateToSpeechDiagnostics = { backStack.add(SpeechDiagnostics) },
+                onNavigateBack = { backStack.removeLastOrNull() }
+            )
+        }
+        entry<SpeechDiagnostics> {
+            SpeechDiagnosticsScreen(
                 viewModel = hiltViewModel(),
                 onNavigateBack = { backStack.removeLastOrNull() }
             )

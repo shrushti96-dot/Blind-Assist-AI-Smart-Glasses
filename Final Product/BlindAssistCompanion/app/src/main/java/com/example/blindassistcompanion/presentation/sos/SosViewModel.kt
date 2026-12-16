@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -18,6 +19,7 @@ import javax.inject.Inject
 
 /**
  * Emergency SOS ViewModel — operates completely independently of camera availability and AI pipelines.
+ * Includes a development-only dry-run mode that never contacts real emergency numbers.
  */
 @HiltViewModel
 class SosViewModel @Inject constructor(
@@ -31,18 +33,47 @@ class SosViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val _isSosTriggered = MutableStateFlow(false)
-    val isSosTriggered: StateFlow<Boolean> = _isSosTriggered
+    val isSosTriggered: StateFlow<Boolean> = _isSosTriggered.asStateFlow()
 
     private val _statusMessage = MutableStateFlow("")
-    val statusMessage: StateFlow<String> = _statusMessage
+    val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
+
+    private val _isDryRunMode = MutableStateFlow(false)
+    val isDryRunMode: StateFlow<Boolean> = _isDryRunMode.asStateFlow()
+
+    private val _dryRunSummary = MutableStateFlow<String?>(null)
+    val dryRunSummary: StateFlow<String?> = _dryRunSummary.asStateFlow()
+
+    fun setDryRunMode(enabled: Boolean) {
+        _isDryRunMode.value = enabled
+        if (!enabled) {
+            _dryRunSummary.value = null
+        }
+    }
+
+    fun resetSosStatus() {
+        _isSosTriggered.value = false
+        _statusMessage.value = ""
+        _dryRunSummary.value = null
+    }
 
     fun triggerSos() {
         if (_isSosTriggered.value) return
         _isSosTriggered.value = true
-        _statusMessage.value = "Activating SOS emergency protocol..."
+        val dryRun = _isDryRunMode.value
+        _statusMessage.value = if (dryRun) {
+            "Running SOS dry-run simulation..."
+        } else {
+            "Activating SOS emergency protocol..."
+        }
 
         viewModelScope.launch {
-            ttsRepository.speak("Activating SOS emergency protocol. Requesting location.")
+            if (dryRun) {
+                ttsRepository.speak("Running SOS dry run test. No real emergency messages will be sent.")
+            } else {
+                ttsRepository.speak("Activating SOS emergency protocol. Requesting location.")
+            }
+
             try {
                 val location = sosPlatformGateway.getLastKnownLocation()
                 val message = if (location != null) {
@@ -51,10 +82,23 @@ class SosViewModel @Inject constructor(
                     "EMERGENCY SOS: I need help! (Location unavailable)"
                 }
 
-                _statusMessage.value = "Sending alerts..."
-
                 val contacts = familyRepository.getAllFamilyMembers().first()
                     .filter { it.emergencyPriority && it.phoneNumber.isNotBlank() }
+
+                if (dryRun) {
+                    val recipientLabel = if (contacts.isEmpty()) {
+                        "0 configured contacts"
+                    } else {
+                        "${contacts.size} contact(s): ${contacts.joinToString { it.name }}"
+                    }
+                    _dryRunSummary.value = "DRY-RUN ONLY — Would target $recipientLabel. Message: $message"
+                    _statusMessage.value = "DRY-RUN: Simulated SOS for ${contacts.size} contact(s). No real SMS sent."
+                    ttsRepository.speak("Dry run SOS complete. No real emergency messages were sent.")
+                    _isSosTriggered.value = false
+                    return@launch
+                }
+
+                _statusMessage.value = "Sending alerts..."
 
                 var sentCount = 0
                 var failedCount = 0

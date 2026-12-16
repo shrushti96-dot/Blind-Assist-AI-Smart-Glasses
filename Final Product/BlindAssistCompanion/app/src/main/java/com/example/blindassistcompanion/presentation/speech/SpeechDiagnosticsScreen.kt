@@ -1,0 +1,547 @@
+package com.example.blindassistcompanion.presentation.speech
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.blindassistcompanion.domain.speech.PcmRecorderState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SpeechDiagnosticsScreen(
+    viewModel: SpeechDiagnosticsViewModel = hiltViewModel(),
+    onNavigateBack: () -> Unit
+) {
+    val uiState by viewModel.uiState.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var showAllVoices by remember { mutableStateOf(false) }
+
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshDiagnostics()
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshDiagnostics()
+    }
+
+    // Android 16 foreground microphone restriction compliance: stop capture when UI leaves foreground.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.onForegroundLifecycleStop()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshDiagnostics()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    Scaffold(
+        containerColor = Color(0xFF0B0B0F),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "Speech & Audio Diagnostics",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Offline STT, PCM Capture & TTS Audit",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF7E8494)
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Navigate back from speech diagnostics"
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { viewModel.refreshDiagnostics() },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Refresh speech and audio diagnostics"
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B0B0F))
+            )
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            DiagnosticSectionCard(title = "Permissions & Android 16 Mic Policy") {
+                DiagnosticRow(
+                    label = "Microphone (RECORD_AUDIO)",
+                    value = if (uiState.microphonePermissionGranted) "Granted" else "Denied"
+                )
+                DiagnosticRow(
+                    label = "Bluetooth (BLUETOOTH_CONNECT)",
+                    value = if (uiState.bluetoothAudio.bluetoothPermissionGranted) "Granted" else "Denied"
+                )
+                Text(
+                    text = "Android 16 policy: Microphone recording runs strictly while this screen is in the foreground and releases AudioFocus on pause/stop.",
+                    color = Color(0xFF9095A6),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+                Button(
+                    onClick = {
+                        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            arrayOf(Manifest.permission.RECORD_AUDIO)
+                        }
+                        permissionsLauncher.launch(perms)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Request microphone and Bluetooth permissions" },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                ) {
+                    Text("Request Audio Permissions")
+                }
+            }
+
+            DiagnosticSectionCard(title = "Android On-Device Speech Recognition") {
+                DiagnosticRow(
+                    label = "SpeechRecognizer service",
+                    value = if (uiState.isRecognitionServiceAvailable) "Available" else "Unavailable"
+                )
+                DiagnosticRow(
+                    label = "On-device recognizer API",
+                    value = if (uiState.isOnDeviceRecognitionAvailable) "Available" else "Unavailable"
+                )
+                Text(
+                    text = "Offline-strict mode: silent online recognition fallback is disabled.",
+                    color = Color(0xFFFFCC80),
+                    fontSize = 12.sp
+                )
+                Button(
+                    onClick = { viewModel.checkAllOnDeviceRecognitionLocales() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics {
+                            contentDescription = "Check on-device speech recognition support for Indian English, Hindi, and Marathi"
+                        },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                ) {
+                    Text("Check en-IN, hi-IN & mr-IN Offline Support")
+                }
+
+                uiState.localeChecks.forEach { check ->
+                    HorizontalDivider(color = Color(0xFF232334))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val supportLabel = when {
+                            check.isChecking -> "Checking..."
+                            check.isOnDeviceSupported == true -> "Installed offline"
+                            check.isOnDeviceSupported == false -> "Unavailable offline"
+                            else -> "Not checked"
+                        }
+                        DiagnosticRow(label = "${check.displayName} (${check.localeTag})", value = supportLabel)
+                        if (check.installedLanguages.isNotEmpty()) {
+                            Text(
+                                text = "Installed offline tags: ${check.installedLanguages.joinToString()}",
+                                color = Color(0xFF9095A6),
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (check.errorCode != null || check.errorMessage != null) {
+                            Text(
+                                text = check.errorMessage ?: "Error code ${check.errorCode}",
+                                color = Color(0xFFE57373),
+                                fontSize = 11.sp
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { viewModel.startOfflineRecognitionTest(check.localeTag) },
+                                enabled = !uiState.isListeningOffline,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .semantics {
+                                        contentDescription = "Start offline speech recognition test for ${check.displayName}"
+                                    }
+                            ) {
+                                Text("Listen ${check.localeTag}", color = Color.White, fontSize = 12.sp)
+                            }
+                            if (uiState.isListeningOffline && uiState.activeListeningLocale == check.localeTag) {
+                                Button(
+                                    onClick = { viewModel.stopOfflineRecognitionTest() },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .semantics { contentDescription = "Stop offline speech recognition test" },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                                ) {
+                                    Text("Stop")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0F0F16))
+                        .padding(12.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (uiState.isListeningOffline) {
+                            "Listening offline (${uiState.activeListeningLocale ?: ""})..."
+                        } else {
+                            "Recognition Result / Error"
+                        },
+                        color = Color(0xFFB39DDB),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Transcript: ${uiState.lastTranscript ?: "None"}",
+                        color = Color.White,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "Error code: ${uiState.lastRecognitionErrorCode?.toString() ?: "None"}",
+                        color = Color(0xFF9095A6),
+                        fontSize = 12.sp
+                    )
+                    uiState.lastRecognitionErrorMessage?.let { err ->
+                        Text(text = err, color = Color(0xFFE57373), fontSize = 12.sp)
+                    }
+                }
+            }
+
+            DiagnosticSectionCard(title = "Local PCM Capture & Whisper Boundary") {
+                DiagnosticRow(
+                    label = "Whisper STT Engine",
+                    value = uiState.whisperStatus.name
+                )
+                Text(
+                    text = uiState.whisperStatusDescription,
+                    color = Color(0xFFFFCC80),
+                    fontSize = 12.sp
+                )
+                DiagnosticRow(label = "PCM Recorder State", value = uiState.pcmRecorderState.name)
+                DiagnosticRow(
+                    label = "AudioFocus Held",
+                    value = if (uiState.isPcmAudioFocusHeld) "Yes" else "No"
+                )
+                uiState.lastPcmRecording?.let { rec ->
+                    DiagnosticRow(
+                        label = "Last WAV Capture",
+                        value = "${rec.sampleRateHz} Hz, ${rec.durationMs} ms, peak=${rec.peakAmplitude}"
+                    )
+                    Text(
+                        text = "Samples: ${rec.sampleCount} (${rec.bitsPerSample}-bit mono) -> ${rec.filePath}",
+                        color = Color(0xFF9095A6),
+                        fontSize = 11.sp
+                    )
+                }
+                uiState.pcmError?.let { err ->
+                    Text(text = err, color = Color(0xFFE57373), fontSize = 12.sp)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { viewModel.startPcmRecording() },
+                        enabled = uiState.pcmRecorderState != PcmRecorderState.RECORDING,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = "Start local 16 kilohertz PCM microphone recording"
+                            },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                    ) {
+                        Text("Start PCM Mic")
+                    }
+                    Button(
+                        onClick = { viewModel.stopPcmRecording() },
+                        enabled = uiState.pcmRecorderState == PcmRecorderState.RECORDING,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = "Stop local PCM microphone recording and save WAV file"
+                            },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                    ) {
+                        Text("Stop & Save")
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.verifyWhisperPlaceholderBoundary() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Verify Whisper integration interface placeholder status" }
+                ) {
+                    Text("Check Whisper Interface Status", color = Color.White)
+                }
+                uiState.whisperInterfaceTestOutput?.let { out ->
+                    Text(
+                        text = out,
+                        color = Color(0xFF9095A6),
+                        fontSize = 12.sp,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
+            }
+
+            DiagnosticSectionCard(title = "TextToSpeech Voices & Offline Synthesis") {
+                DiagnosticRow(
+                    label = "TTS Engine Ready",
+                    value = if (uiState.isTtsReady) "Ready" else "Initializing / Unavailable"
+                )
+                DiagnosticRow(
+                    label = "Installed Voices (Offline / Total)",
+                    value = "${uiState.offlineVoiceCount} / ${uiState.totalVoiceCount}"
+                )
+
+                uiState.ttsLocaleResults.forEach { ttsLocale ->
+                    HorizontalDivider(color = Color(0xFF232334))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        DiagnosticRow(
+                            label = "${ttsLocale.displayName} (${ttsLocale.localeTag})",
+                            value = ttsLocale.languageAvailabilityLabel
+                        )
+                        DiagnosticRow(
+                            label = "Offline Voice Found",
+                            value = if (ttsLocale.offlineVoiceAvailable) {
+                                ttsLocale.selectedVoiceName ?: "Yes"
+                            } else {
+                                "No offline voice installed"
+                            }
+                        )
+                        Text(
+                            text = "Synthesis status: ${ttsLocale.lastSynthesisStatus}",
+                            color = if (ttsLocale.lastErrorCode != null || ttsLocale.lastSynthesisStatus.startsWith("Blocked")) {
+                                Color(0xFFFFCC80)
+                            } else {
+                                Color(0xFF9095A6)
+                            },
+                            fontSize = 12.sp,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        )
+                        Button(
+                            onClick = { viewModel.testOfflineTts(ttsLocale.localeTag) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics {
+                                    contentDescription = "Test offline text to speech synthesis in ${ttsLocale.displayName}"
+                                },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                        ) {
+                            Text("Speak Offline Test (${ttsLocale.localeTag})")
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { showAllVoices = !showAllVoices },
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = if (showAllVoices) {
+                                    "Hide enumerated TextToSpeech voice list"
+                                } else {
+                                    "Show enumerated TextToSpeech voice list"
+                                }
+                            }
+                    ) {
+                        Text(if (showAllVoices) "Hide Voices" else "Show Voices (${uiState.totalVoiceCount})", color = Color.White)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.stopTts() },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Stop TextToSpeech playback" }
+                    ) {
+                        Text("Stop TTS", color = Color.White)
+                    }
+                }
+
+                if (showAllVoices) {
+                    val previewVoices = uiState.installedTtsVoices.filter {
+                        it.localeTag.startsWith("en", ignoreCase = true) ||
+                            it.localeTag.startsWith("hi", ignoreCase = true) ||
+                            it.localeTag.startsWith("mr", ignoreCase = true)
+                    }.ifEmpty { uiState.installedTtsVoices.take(20) }
+
+                    previewVoices.forEach { voice ->
+                        val networkLabel = if (voice.requiresNetwork) "Network required" else "Offline"
+                        val installLabel = if (voice.isInstalled) "Installed" else "Not installed"
+                        Text(
+                            text = "• ${voice.localeTag} | ${voice.name} | $networkLabel | $installLabel",
+                            color = Color(0xFF9095A6),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            DiagnosticSectionCard(title = "Bluetooth Audio Status") {
+                Text(
+                    text = uiState.bluetoothAudio.routingNote,
+                    color = Color(0xFFFFCC80),
+                    fontSize = 12.sp
+                )
+                DiagnosticRow(
+                    label = "BT Audio Outputs",
+                    value = uiState.bluetoothAudio.connectedAudioOutputs.ifEmpty { listOf("None connected") }.joinToString()
+                )
+                DiagnosticRow(
+                    label = "BT Audio Inputs",
+                    value = uiState.bluetoothAudio.connectedAudioInputs.ifEmpty { listOf("None connected") }.joinToString()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticSectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color(0xFF2C2C3C), RoundedCornerShape(20.dp)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF13131D)),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.semantics { heading() }
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, color = Color(0xFF7E8494), fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text(
+            text = value,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}

@@ -40,6 +40,8 @@ fun SosScreen(
     val emergencyContacts by viewModel.emergencyContacts.collectAsState()
     val isSosTriggered by viewModel.isSosTriggered.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
+    val isDryRunMode by viewModel.isDryRunMode.collectAsState()
+    val dryRunSummary by viewModel.dryRunSummary.collectAsState()
 
     var holdProgress by remember { mutableStateOf(0f) }
     var isHolding by remember { mutableStateOf(false) }
@@ -163,13 +165,74 @@ fun SosScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 
                 Text(
-                    text = if (isSosTriggered) statusMessage else "Tap to activate (will request permissions if needed)",
-                    color = Color(0xFF7E8494),
+                    text = if (statusMessage.isNotBlank()) statusMessage else "Hold red button for 3 seconds to activate",
+                    color = if (isDryRunMode) Color(0xFFFFCC80) else Color(0xFF7E8494),
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center
                 )
-                
-                Spacer(modifier = Modifier.height(24.dp))
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF2C2C3C), RoundedCornerShape(16.dp)),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF13131D)),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Dev SOS Dry-Run Mode",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "Simulates SOS safely without contacting real emergency numbers",
+                                    color = Color(0xFF7E8494),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Switch(
+                                checked = isDryRunMode,
+                                onCheckedChange = { viewModel.setDryRunMode(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFFFFB74D),
+                                    uncheckedThumbColor = Color(0xFF7E8494),
+                                    uncheckedTrackColor = Color(0xFF2C2C3C)
+                                )
+                            )
+                        }
+                        if (isDryRunMode) {
+                            Button(
+                                onClick = { viewModel.triggerSos() },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFB74D))
+                            ) {
+                                Text("Run SOS Dry-Run Test (No Real SMS)", color = Color.Black, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        dryRunSummary?.let { summary ->
+                            Text(
+                                text = summary,
+                                color = Color(0xFFFFCC80),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
                 
                 // Action Buttons Grid
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {

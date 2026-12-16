@@ -38,6 +38,7 @@ import com.example.blindassistcompanion.domain.scene.SceneDescriptionState
 fun DashboardScreen(
     viewModel: DashboardViewModel = hiltViewModel(),
     onNavigateToDeviceStatus: () -> Unit,
+    onNavigateToSpeechDiagnostics: () -> Unit = {},
     onNavigateToSettings: () -> Unit,
     onNavigateToAssistant: () -> Unit,
     onNavigateToFaces: () -> Unit,
@@ -143,6 +144,16 @@ fun DashboardScreen(
                         }
                     },
                     onDescribeSurroundings = { viewModel.describeSurroundings() }
+                )
+
+                QuickActionCard(
+                    QuickActionData(
+                        title = "Speech & audio diagnostics",
+                        subtitle = "Offline STT, PCM mic & TTS voices",
+                        icon = Icons.Rounded.RecordVoiceOver,
+                        color = Color(0xFFB39DDB),
+                        onClick = onNavigateToSpeechDiagnostics
+                    )
                 )
 
                 NeuroEdgeCreditsCard()
