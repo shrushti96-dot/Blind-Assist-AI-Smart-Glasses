@@ -21,6 +21,7 @@ val geminiApiKey = localProperties.getProperty("GEMINI_API_KEY") ?: ""
 android {
     namespace = "com.example.blindassistcompanion"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "com.example.blindassistcompanion"
         minSdk = 26
@@ -29,6 +30,25 @@ android {
         versionName = "1.0"
         buildConfigField("String", "SARVAM_API_KEY", "\"$sarvamApiKey\"")
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                    "-DGGML_OPENMP=OFF",
+                    "-DGGML_CCACHE=OFF"
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
     }
 
     buildTypes {
@@ -49,6 +69,9 @@ android {
     }
 
     packaging {
+      jniLibs {
+        useLegacyPackaging = false
+      }
       resources {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
       }

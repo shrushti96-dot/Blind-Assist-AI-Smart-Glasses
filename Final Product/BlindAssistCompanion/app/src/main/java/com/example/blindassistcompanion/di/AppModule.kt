@@ -21,7 +21,9 @@ import com.example.blindassistcompanion.data.repository.FamilyRepositoryImpl
 import com.example.blindassistcompanion.data.sarvam.SarvamApiService
 import com.example.blindassistcompanion.data.sos.AndroidSosPlatformGateway
 import com.example.blindassistcompanion.data.speech.AndroidSpeechDiagnosticsRepository
-import com.example.blindassistcompanion.data.speech.PlaceholderOfflineWhisperEngine
+import com.example.blindassistcompanion.data.speech.AndroidWhisperModelManager
+import com.example.blindassistcompanion.data.speech.DefaultSpeechRecognitionManager
+import com.example.blindassistcompanion.data.speech.WhisperCppSpeechRecognitionEngine
 import com.example.blindassistcompanion.data.tts.AndroidTtsRepositoryImpl
 import com.example.blindassistcompanion.data.tts.SharedPreferencesTtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.AudioRecorder
@@ -33,7 +35,10 @@ import com.example.blindassistcompanion.domain.repository.SosPlatformGateway
 import com.example.blindassistcompanion.domain.repository.SpeechDiagnosticsRepository
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
+import com.example.blindassistcompanion.domain.repository.WhisperModelManager
 import com.example.blindassistcompanion.domain.speech.OfflineSpeechToTextEngine
+import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
+import com.example.blindassistcompanion.domain.speech.WhisperSpeechRecognitionEngine
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Binds
 import dagger.Module
@@ -175,9 +180,27 @@ abstract class RepositoryModule {
 
     @Binds
     @Singleton
+    abstract fun bindWhisperModelManager(
+        impl: AndroidWhisperModelManager
+    ): WhisperModelManager
+
+    @Binds
+    @Singleton
+    abstract fun bindWhisperSpeechRecognitionEngine(
+        impl: WhisperCppSpeechRecognitionEngine
+    ): WhisperSpeechRecognitionEngine
+
+    @Binds
+    @Singleton
     abstract fun bindOfflineSpeechToTextEngine(
-        impl: PlaceholderOfflineWhisperEngine
+        impl: WhisperCppSpeechRecognitionEngine
     ): OfflineSpeechToTextEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindSpeechRecognitionManager(
+        impl: DefaultSpeechRecognitionManager
+    ): SpeechRecognitionManager
 
     @Binds
     @Singleton

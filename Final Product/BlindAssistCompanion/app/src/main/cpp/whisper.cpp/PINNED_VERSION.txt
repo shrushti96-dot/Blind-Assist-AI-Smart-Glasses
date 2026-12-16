@@ -1,0 +1,6 @@
+repository=https://github.com/ggml-org/whisper.cpp
+tag=v1.9.6
+commit=96ec4d9823e9d0211944172da35f9f29134af990
+license=MIT
+vendored_scope=include/, src/ (whisper.cpp, whisper-arch.h, whisper-logging.h, aneforge/), ggml/, CMakeLists.txt, LICENSE
+note=Unmodified upstream C/C++ core sources vendored for Android NDK ARM64 build.

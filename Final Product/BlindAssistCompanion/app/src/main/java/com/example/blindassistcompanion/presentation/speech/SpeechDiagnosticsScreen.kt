@@ -31,6 +31,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -67,10 +68,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.RecognitionPhase
+import com.example.blindassistcompanion.domain.speech.SpeechEngineSelection
+import com.example.blindassistcompanion.domain.speech.SpeechEngineStatus
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
 import com.example.blindassistcompanion.domain.speech.WarningTemplates
+import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
+import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
+import com.example.blindassistcompanion.domain.speech.WhisperSpeechLanguage
 import java.util.Locale
 
 // Screen-local accent overrides (global Color.kt and Theme.kt remain untouched)
@@ -353,21 +359,242 @@ fun SpeechDiagnosticsScreen(
                 }
             }
 
-            DiagnosticSectionCard(title = "Local PCM Capture & Whisper Boundary") {
+            DiagnosticSectionCard(title = "Speech Engine Routing & Mic Ownership") {
                 Text(
-                    text = "Audio capture only (no transcription): records 16 kHz mono WAV locally. Whisper is NOT_INTEGRATED.",
+                    text = "Routes English to verified native on-device STT (or Whisper fallback) and routes Hindi & Marathi to offline Whisper.",
                     color = Color(0xFF9095A6),
                     fontSize = 12.sp
                 )
+                DiagnosticRow(label = "Mic / Audio Owner", value = uiState.activeMicOwner.label)
                 DiagnosticRow(
-                    label = "Whisper STT Engine",
-                    value = uiState.whisperStatus.name
+                    label = "Whisper Verified Offline",
+                    value = if (uiState.isWhisperOperational) "OPERATIONAL" else "NOT VERIFIED YET"
                 )
+                uiState.lastRouteDecision?.let { decision ->
+                    DiagnosticRow(
+                        label = "Route (${decision.localeTag})",
+                        value = "${decision.engineType.label} (${if (decision.allowed) "Allowed" else "Blocked"})"
+                    )
+                    Text(
+                        text = decision.reason,
+                        color = if (decision.allowed) LocalDiagnosticAccent else Color(0xFFFFCC80),
+                        fontSize = 11.sp
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SpeechEngineSelection.entries.forEach { selection ->
+                        val isSelected = uiState.speechEngineSelection == selection
+                        val shortLabel = when (selection) {
+                            SpeechEngineSelection.AUTO_ROUTED -> "Auto"
+                            SpeechEngineSelection.NATIVE_ANDROID_ONLY -> "Native"
+                            SpeechEngineSelection.WHISPER_OFFLINE_ONLY -> "Whisper"
+                        }
+                        Button(
+                            onClick = { viewModel.setSpeechEngineSelection(selection) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .semantics {
+                                    contentDescription = "Select speech routing mode ${selection.label}"
+                                },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isSelected) LocalDiagnosticAccent else Color(0xFF2B2E42),
+                                contentColor = if (isSelected) LocalTextOnAccent else Color.White
+                            )
+                        ) {
+                            Text(
+                                text = shortLabel,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            DiagnosticSectionCard(title = "Whisper Offline STT & Local PCM Capture") {
+                val modelState = uiState.whisperModelState
+                val variant = modelState.selectedVariant
+                val modelStatusColor = when (modelState.lifecycleState) {
+                    WhisperModelLifecycleState.READY -> Color(0xFF66BB6A)
+                    WhisperModelLifecycleState.TRANSCRIBING,
+                    WhisperModelLifecycleState.DOWNLOADING,
+                    WhisperModelLifecycleState.LOADING -> LocalDiagnosticAccent
+                    WhisperModelLifecycleState.DOWNLOAD_FAILED,
+                    WhisperModelLifecycleState.ERROR -> Color(0xFFE57373)
+                    WhisperModelLifecycleState.MODEL_VERIFIED -> Color(0xFFFFCC80)
+                    WhisperModelLifecycleState.NOT_DOWNLOADED -> Color(0xFF9095A6)
+                }
+
+                DiagnosticRow(label = "Engine", value = uiState.whisperEngineName)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "Model Lifecycle", color = Color(0xFF7E8494), fontSize = 12.sp)
+                    Text(
+                        text = modelState.lifecycleState.label,
+                        color = modelStatusColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                DiagnosticRow(
+                    label = "Model",
+                    value = "${variant.fileName} (${String.format(Locale.US, "%.1f", variant.sizeMb)} MiB)"
+                )
+                modelState.initLatencyMs?.let { initMs ->
+                    DiagnosticRow(label = "Model Init Time", value = "$initMs ms")
+                }
                 Text(
                     text = uiState.whisperStatusDescription,
-                    color = Color(0xFFFFCC80),
+                    color = if (uiState.whisperStatus == SpeechEngineStatus.READY) Color(0xFF66BB6A) else Color(0xFFFFCC80),
                     fontSize = 12.sp
                 )
+
+                Text(
+                    text = "Select Model Variant",
+                    color = Color(0xFF9095A6),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WhisperModelVariant.entries.chunked(2).forEach { rowVariants ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowVariants.forEach { option ->
+                                val selected = variant == option
+                                val installed = option in modelState.installedVariants
+                                val btnLabel = buildString {
+                                    append(option.id)
+                                    if (installed) append(" *")
+                                }
+                                Button(
+                                    onClick = { viewModel.selectWhisperModelVariant(option) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .semantics {
+                                            contentDescription = "Select ${option.displayName}, ${option.quantizationLabel}"
+                                        },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (selected) LocalDiagnosticAccent else Color(0xFF2B2E42),
+                                        contentColor = if (selected) LocalTextOnAccent else Color.White
+                                    )
+                                ) {
+                                    Text(
+                                        text = btnLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (modelState.lifecycleState == WhisperModelLifecycleState.DOWNLOADING) {
+                    val progress = if (modelState.totalBytes > 0L) {
+                        (modelState.downloadedBytes.toFloat() / modelState.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = LocalDiagnosticAccent,
+                        trackColor = Color(0xFF2B2E42)
+                    )
+                    Text(
+                        text = "Downloading: ${modelState.downloadedBytes / (1024 * 1024)} / ${modelState.totalBytes / (1024 * 1024)} MiB",
+                        color = LocalDiagnosticAccent,
+                        fontSize = 11.sp
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isDownloading = modelState.lifecycleState == WhisperModelLifecycleState.DOWNLOADING
+                    val isDownloaded = variant in modelState.installedVariants
+                    if (!isDownloaded && !isDownloading) {
+                        Button(
+                            onClick = { viewModel.downloadSelectedWhisperModel() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics {
+                                    contentDescription = "Download and verify ${variant.displayName}"
+                                },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LocalDiagnosticAccent,
+                                contentColor = LocalTextOnAccent
+                            )
+                        ) {
+                            Text("Download Model", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
+                    } else if (isDownloading) {
+                        Button(
+                            onClick = { viewModel.cancelWhisperModelDownload() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Cancel Whisper model download" },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                        ) {
+                            Text("Cancel Download", color = Color.White, fontSize = 12.sp)
+                        }
+                    } else {
+                        Button(
+                            onClick = { viewModel.loadSelectedWhisperModel() },
+                            enabled = modelState.lifecycleState == WhisperModelLifecycleState.MODEL_VERIFIED ||
+                                modelState.lifecycleState == WhisperModelLifecycleState.ERROR,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Load selected Whisper model into RAM" },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LocalDiagnosticAccent,
+                                contentColor = LocalTextOnAccent
+                            )
+                        ) {
+                            Text("Load Model", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = { viewModel.unloadWhisperModel() },
+                            enabled = modelState.lifecycleState == WhisperModelLifecycleState.READY &&
+                                !uiState.whisperIsTranscribing,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Unload Whisper model from RAM" },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF2B2E42),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("Unload", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.deleteSelectedWhisperModel() },
+                            enabled = !uiState.whisperIsTranscribing,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Delete downloaded Whisper model file" }
+                        ) {
+                            Text("Del", color = Color(0xFFE57373), fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                modelState.errorMessage?.let { err ->
+                    Text(text = err, color = Color(0xFFE57373), fontSize = 12.sp)
+                }
+
+                HorizontalDivider(color = Color(0xFF252536))
+
                 DiagnosticRow(label = "PCM Recorder State", value = uiState.pcmRecorderState.name)
                 DiagnosticRow(
                     label = "AudioFocus Held",
@@ -395,19 +622,20 @@ fun SpeechDiagnosticsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { viewModel.startPcmRecording() },
-                        enabled = uiState.pcmRecorderState != PcmRecorderState.RECORDING,
+                        enabled = uiState.pcmRecorderState != PcmRecorderState.RECORDING &&
+                            !uiState.whisperIsTranscribing,
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
                             .semantics {
-                                contentDescription = "Start local 16 kilohertz PCM microphone recording"
+                                contentDescription = "Record 16 kilohertz speech for offline transcription"
                             },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = LocalDiagnosticAccent,
                             contentColor = LocalTextOnAccent
                         )
                     ) {
-                        Text("Start PCM Mic", fontWeight = FontWeight.SemiBold)
+                        Text("Record Speech", fontWeight = FontWeight.SemiBold)
                     }
                     Button(
                         onClick = { viewModel.stopPcmRecording() },
@@ -416,11 +644,11 @@ fun SpeechDiagnosticsScreen(
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
                             .semantics {
-                                contentDescription = "Stop local PCM microphone recording and save WAV file"
+                                contentDescription = "Stop speech recording and save WAV file"
                             },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
                     ) {
-                        Text("Stop & Save", color = Color.White)
+                        Text("Stop Recording", color = Color.White)
                     }
                 }
 
@@ -437,11 +665,11 @@ fun SpeechDiagnosticsScreen(
                                 contentDescription = "Play back the last recorded local WAV audio file"
                             },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = LocalDiagnosticAccent,
-                            contentColor = LocalTextOnAccent
+                            containerColor = Color(0xFF2B2E42),
+                            contentColor = Color.White
                         )
                     ) {
-                        Text("Play Last WAV", fontWeight = FontWeight.SemiBold)
+                        Text("Play Last WAV", fontWeight = FontWeight.Medium)
                     }
                     if (uiState.isPlayingBackPcm) {
                         Button(
@@ -456,15 +684,125 @@ fun SpeechDiagnosticsScreen(
                     }
                 }
 
-                OutlinedButton(
-                    onClick = { viewModel.verifyWhisperPlaceholderBoundary() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics { contentDescription = "Verify Whisper integration interface placeholder status" }
+                HorizontalDivider(color = Color(0xFF252536))
+
+                Text(
+                    text = "Whisper Transcription Language (Transcribe Mode)",
+                    color = Color(0xFF9095A6),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Check Whisper Interface Status", color = Color.White)
+                    WhisperSpeechLanguage.entries.forEach { lang ->
+                        val isSelected = uiState.whisperLanguage == lang
+                        Button(
+                            onClick = { viewModel.selectWhisperLanguage(lang) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .semantics {
+                                    contentDescription = "Select Whisper transcription language ${lang.displayName}"
+                                },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isSelected) LocalDiagnosticAccent else Color(0xFF2B2E42),
+                                contentColor = if (isSelected) LocalTextOnAccent else Color.White
+                            )
+                        ) {
+                            Text(
+                                text = lang.localeTag,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
                 }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { viewModel.transcribeLastWavWithWhisper() },
+                        enabled = uiState.lastPcmRecording != null &&
+                            modelState.lifecycleState == WhisperModelLifecycleState.READY &&
+                            !uiState.whisperIsTranscribing,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = "Transcribe the last recorded WAV speech offline using Whisper"
+                            },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = LocalDiagnosticAccent,
+                            contentColor = LocalTextOnAccent
+                        )
+                    ) {
+                        Text(
+                            text = if (uiState.whisperIsTranscribing) "Transcribing..." else "Transcribe Last Recording",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (uiState.whisperIsTranscribing) {
+                        Button(
+                            onClick = { viewModel.cancelWhisperTranscription() },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Cancel Whisper transcription" },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                        ) {
+                            Text("Cancel", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                uiState.whisperResult?.let { result ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1A1B2A))
+                            .padding(12.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite }
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Whisper Recognized Text (${result.languageCode}):",
+                                color = Color(0xFF9095A6),
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = result.transcript.ifBlank { "(empty speech output)" },
+                                color = LocalDiagnosticAccent,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            DiagnosticRow(label = "Audio Duration", value = "${result.audioDurationMs} ms")
+                            DiagnosticRow(
+                                label = "Inference Latency (${if (result.isColdRun) "Cold" else "Warm"})",
+                                value = "${result.inferenceLatencyMs} ms (RTF ${String.format(Locale.US, "%.2f", result.realTimeFactor)})"
+                            )
+                            val memText = buildString {
+                                result.processRssKb?.let { append("RSS ${it / 1024} MB") }
+                                result.processPssKb?.let {
+                                    if (isNotEmpty()) append(" / ")
+                                    append("PSS ${it / 1024} MB")
+                                }
+                            }.ifBlank { "Unavailable" }
+                            DiagnosticRow(label = "Process Memory", value = memText)
+                        }
+                    }
+                }
+
+                uiState.whisperError?.let { err ->
+                    Text(
+                        text = "Whisper Error: $err",
+                        color = Color(0xFFE57373),
+                        fontSize = 12.sp,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
+
                 uiState.whisperInterfaceTestOutput?.let { out ->
                     Text(
                         text = out,
