@@ -66,11 +66,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
+import com.example.blindassistcompanion.domain.speech.RecognitionPhase
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
 import com.example.blindassistcompanion.domain.speech.WarningTemplates
 import java.util.Locale
+
+// Screen-local accent overrides (global Color.kt and Theme.kt remain untouched)
+private val LocalDiagnosticAccent = Color(0xFF80B8A8)
+private val LocalTextOnAccent = Color(0xFF142822)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -197,9 +202,12 @@ fun SpeechDiagnosticsScreen(
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp)
                         .semantics { contentDescription = "Request microphone and Bluetooth permissions" },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LocalDiagnosticAccent,
+                        contentColor = LocalTextOnAccent
+                    )
                 ) {
-                    Text("Request Audio Permissions")
+                    Text("Request Audio Permissions", fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -208,6 +216,10 @@ fun SpeechDiagnosticsScreen(
                     text = "Verification status: Pending independent offline verification (not marked operational).",
                     color = Color(0xFFFFCC80),
                     fontSize = 12.sp
+                )
+                DiagnosticRow(
+                    label = "Recognition State",
+                    value = uiState.recognitionPhase.label
                 )
                 DiagnosticRow(
                     label = "SpeechRecognizer service",
@@ -230,16 +242,20 @@ fun SpeechDiagnosticsScreen(
                         .semantics {
                             contentDescription = "Check on-device speech recognition support for Indian English, Hindi, and Marathi"
                         },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LocalDiagnosticAccent,
+                        contentColor = LocalTextOnAccent
+                    )
                 ) {
-                    Text("Check en-IN, hi-IN & mr-IN Offline Support")
+                    Text("Check en-IN, hi-IN & mr-IN Offline Support", fontWeight = FontWeight.SemiBold)
                 }
 
                 uiState.localeChecks.forEach { check ->
                     HorizontalDivider(color = Color(0xFF232334))
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val supportLabel = when {
-                            check.isChecking -> "Checking..."
+                            check.isChecking -> "Checking support..."
+                            check.timedOut -> "Timed out"
                             check.isOnDeviceSupported == true -> "Installed offline"
                             check.isOnDeviceSupported == false -> "Unavailable offline"
                             else -> "Not checked"
@@ -262,7 +278,8 @@ fun SpeechDiagnosticsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { viewModel.startOfflineRecognitionTest(check.localeTag) },
-                                enabled = !uiState.isListeningOffline,
+                                enabled = !uiState.isListeningOffline &&
+                                    uiState.recognitionPhase != RecognitionPhase.PROCESSING,
                                 modifier = Modifier
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
@@ -280,7 +297,7 @@ fun SpeechDiagnosticsScreen(
                                         .semantics { contentDescription = "Stop offline speech recognition test" },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
                                 ) {
-                                    Text("Stop")
+                                    Text("Stop", color = Color.White)
                                 }
                             }
                         }
@@ -297,12 +314,12 @@ fun SpeechDiagnosticsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = if (uiState.isListeningOffline) {
-                            "Listening offline (${uiState.activeListeningLocale ?: ""})..."
-                        } else {
-                            "Recognition Result / Error"
+                        text = when (uiState.recognitionPhase) {
+                            RecognitionPhase.LISTENING -> "Listening offline (${uiState.activeListeningLocale ?: ""})..."
+                            RecognitionPhase.PROCESSING -> "Processing audio..."
+                            else -> "Recognition Result / Error (${uiState.recognitionPhase.label})"
                         },
-                        color = Color(0xFFB39DDB),
+                        color = LocalDiagnosticAccent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -324,10 +341,24 @@ fun SpeechDiagnosticsScreen(
                     uiState.lastRecognitionErrorMessage?.let { err ->
                         Text(text = err, color = Color(0xFFE57373), fontSize = 12.sp)
                     }
+                    if (uiState.callbackSequence.isNotEmpty()) {
+                        HorizontalDivider(color = Color(0xFF232334), modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "Callback trace:\n${uiState.callbackSequence.joinToString("\n")}",
+                            color = Color(0xFF7E8494),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
                 }
             }
 
             DiagnosticSectionCard(title = "Local PCM Capture & Whisper Boundary") {
+                Text(
+                    text = "Audio capture only (no transcription): records 16 kHz mono WAV locally. Whisper is NOT_INTEGRATED.",
+                    color = Color(0xFF9095A6),
+                    fontSize = 12.sp
+                )
                 DiagnosticRow(
                     label = "Whisper STT Engine",
                     value = uiState.whisperStatus.name
@@ -341,6 +372,10 @@ fun SpeechDiagnosticsScreen(
                 DiagnosticRow(
                     label = "AudioFocus Held",
                     value = if (uiState.isPcmAudioFocusHeld) "Yes" else "No"
+                )
+                DiagnosticRow(
+                    label = "WAV Playback",
+                    value = if (uiState.isPlayingBackPcm) "Playing recorded audio" else "Idle"
                 )
                 uiState.lastPcmRecording?.let { rec ->
                     DiagnosticRow(
@@ -367,9 +402,12 @@ fun SpeechDiagnosticsScreen(
                             .semantics {
                                 contentDescription = "Start local 16 kilohertz PCM microphone recording"
                             },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = LocalDiagnosticAccent,
+                            contentColor = LocalTextOnAccent
+                        )
                     ) {
-                        Text("Start PCM Mic")
+                        Text("Start PCM Mic", fontWeight = FontWeight.SemiBold)
                     }
                     Button(
                         onClick = { viewModel.stopPcmRecording() },
@@ -382,7 +420,39 @@ fun SpeechDiagnosticsScreen(
                             },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
                     ) {
-                        Text("Stop & Save")
+                        Text("Stop & Save", color = Color.White)
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { viewModel.playLastPcmRecording() },
+                        enabled = uiState.lastPcmRecording != null &&
+                            uiState.pcmRecorderState != PcmRecorderState.RECORDING &&
+                            !uiState.isPlayingBackPcm,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics {
+                                contentDescription = "Play back the last recorded local WAV audio file"
+                            },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = LocalDiagnosticAccent,
+                            contentColor = LocalTextOnAccent
+                        )
+                    ) {
+                        Text("Play Last WAV", fontWeight = FontWeight.SemiBold)
+                    }
+                    if (uiState.isPlayingBackPcm) {
+                        Button(
+                            onClick = { viewModel.stopPcmPlayback() },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Stop WAV playback" },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                        ) {
+                            Text("Stop Playback", color = Color.White)
+                        }
                     }
                 }
 
@@ -429,10 +499,15 @@ fun SpeechDiagnosticsScreen(
                                     contentDescription = "Select ${locale.displayName} as preferred voice language"
                                 },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (selected) Color(0xFF4A00E0) else Color(0xFF232334)
+                                containerColor = if (selected) LocalDiagnosticAccent else Color(0xFF232334),
+                                contentColor = if (selected) LocalTextOnAccent else Color.White
                             )
                         ) {
-                            Text(locale.tag, fontSize = 12.sp, color = Color.White)
+                            Text(
+                                text = locale.tag,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -450,8 +525,9 @@ fun SpeechDiagnosticsScreen(
                         contentDescription = "Adjust speech rate between 0.5x and 2.0x"
                     },
                     colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFFB39DDB),
-                        activeTrackColor = Color(0xFF4A00E0)
+                        thumbColor = LocalDiagnosticAccent,
+                        activeTrackColor = LocalDiagnosticAccent,
+                        inactiveTrackColor = Color(0xFF2C2C3C)
                     )
                 )
 
@@ -468,8 +544,9 @@ fun SpeechDiagnosticsScreen(
                         contentDescription = "Adjust speech pitch between 0.5x and 2.0x"
                     },
                     colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFFB39DDB),
-                        activeTrackColor = Color(0xFF4A00E0)
+                        thumbColor = LocalDiagnosticAccent,
+                        activeTrackColor = LocalDiagnosticAccent,
+                        inactiveTrackColor = Color(0xFF2C2C3C)
                     )
                 )
 
@@ -488,9 +565,12 @@ fun SpeechDiagnosticsScreen(
                         .semantics {
                             contentDescription = "Speak multilingual warning template offline in ${activeLocale.displayName}"
                         },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LocalDiagnosticAccent,
+                        contentColor = LocalTextOnAccent
+                    )
                 ) {
-                    Text("Speak Warning Template (${activeLocale.tag})")
+                    Text("Speak Warning Template (${activeLocale.tag})", fontWeight = FontWeight.SemiBold)
                 }
 
                 HorizontalDivider(color = Color(0xFF232334))
@@ -507,7 +587,7 @@ fun SpeechDiagnosticsScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color(0xFF8E2DE2),
+                        focusedBorderColor = LocalDiagnosticAccent,
                         unfocusedBorderColor = Color(0xFF2C2C3C),
                         focusedContainerColor = Color(0xFF0F0F16),
                         unfocusedContainerColor = Color(0xFF0F0F16)

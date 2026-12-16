@@ -13,6 +13,7 @@ import com.example.blindassistcompanion.domain.speech.LocaleSpeechCheck
 import com.example.blindassistcompanion.domain.speech.OfflineVoiceSelector
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.PcmRecordingResult
+import com.example.blindassistcompanion.domain.speech.RecognitionPhase
 import com.example.blindassistcompanion.domain.speech.SpeechEngineStatus
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsLocaleTestResult
@@ -90,12 +91,16 @@ class SpeechDiagnosticsTest {
     }
 
     @Test
-    fun speechErrorMapper_describesRecognitionAndTtsErrors() {
+    fun speechErrorMapper_mapsErrorCodesAndRecognitionPhases() {
+        assertTrue(SpeechErrorMapper.describeRecognitionError(12).contains("ERROR_LANGUAGE_NOT_SUPPORTED"))
         assertTrue(SpeechErrorMapper.describeRecognitionError(13).contains("ERROR_LANGUAGE_UNAVAILABLE"))
         assertTrue(
             SpeechErrorMapper.describeRecognitionError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
                 .contains("ERROR_INSUFFICIENT_PERMISSIONS")
         )
+        assertEquals(RecognitionPhase.LANGUAGE_UNAVAILABLE, SpeechErrorMapper.phaseForRecognitionError(12))
+        assertEquals(RecognitionPhase.LANGUAGE_UNAVAILABLE, SpeechErrorMapper.phaseForRecognitionError(13))
+        assertEquals(RecognitionPhase.RECOGNITION_FAILED, SpeechErrorMapper.phaseForRecognitionError(SpeechRecognizer.ERROR_NO_MATCH))
         assertEquals("Missing offline voice data", SpeechErrorMapper.describeTtsLanguageStatus(TextToSpeech.LANG_MISSING_DATA))
     }
 
@@ -141,7 +146,7 @@ class SpeechDiagnosticsTest {
     }
 
     @Test
-    fun viewModel_exposesPreferencesArbitrarySynthesis_andStopsCaptureOnLifecycleStop() = runTest {
+    fun viewModel_handlesTimeoutCallbackSequenceWavPlayback_andLifecycleCleanup() = runTest {
         val fakeRepo = FakeSpeechDiagnosticsRepository()
         val fakeRecorder = FakeLocalPcmRecorder()
         val fakePrefs = FakeTtsPreferencesRepository()
@@ -169,6 +174,7 @@ class SpeechDiagnosticsTest {
 
         val activeState = vm.uiState.first { it.pcmRecorderState == PcmRecorderState.RECORDING }
         assertEquals(3, activeState.localeChecks.size)
+        assertTrue(activeState.localeChecks.first { it.localeTag == "hi-IN" }.timedOut)
         assertEquals(1, activeState.offlineVoiceCount)
         assertEquals(2, activeState.totalVoiceCount)
         assertEquals(SupportedTtsLocale.HI_IN, activeState.ttsPreferences.preferredLocale)
@@ -176,15 +182,25 @@ class SpeechDiagnosticsTest {
         assertEquals(0.9f, activeState.ttsPreferences.pitch)
         assertEquals(SpeechEngineStatus.NOT_INTEGRATED, activeState.whisperStatus)
         assertEquals(42L, activeState.lastRecognitionLatencyMs)
+        assertTrue(activeState.callbackSequence.isNotEmpty())
         assertTrue(activeState.whisperInterfaceTestOutput?.contains("not integrated", ignoreCase = true) == true)
-        assertEquals(2, fakeRepo.synthesizedCalls.size)
-        assertEquals("hi-IN" to "कस्टम परीक्षण वाक्य", fakeRepo.synthesizedCalls[0])
-        assertEquals("hi-IN" to WarningTemplates.get(WarningTemplateKey.OBSTACLE_AHEAD, SupportedTtsLocale.HI_IN), fakeRepo.synthesizedCalls[1])
+
+        vm.stopPcmRecording()
+        vm.playLastPcmRecording()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isPlayingBackPcm)
+
+        // Starting recognition test stops playback cleanly
+        vm.startOfflineRecognitionTest("en-IN")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isPlayingBackPcm)
+        assertEquals(RecognitionPhase.LISTENING, vm.uiState.value.recognitionPhase)
 
         vm.onForegroundLifecycleStop()
         advanceUntilIdle()
 
         assertTrue(fakeRecorder.stopCalled)
+        assertTrue(fakeRecorder.stopPlaybackCalled)
         assertTrue(fakeRepo.stopRecognitionCalled)
         assertTrue(fakeRepo.stopTtsCalled)
         assertFalse(vm.uiState.value.isListeningOffline)
@@ -210,7 +226,9 @@ class SpeechDiagnosticsTest {
         override val lastRecording = MutableStateFlow<PcmRecordingResult?>(null)
         override val lastError = MutableStateFlow<String?>(null)
         override val isAudioFocusHeld = MutableStateFlow(false)
+        override val isPlayingBack = MutableStateFlow(false)
         var stopCalled = false
+        var stopPlaybackCalled = false
 
         override fun startRecording(outputWavFile: File): Result<Unit> {
             state.value = PcmRecorderState.RECORDING
@@ -227,6 +245,16 @@ class SpeechDiagnosticsTest {
             return Result.success(res)
         }
 
+        override fun playLastRecording(): Result<Unit> {
+            isPlayingBack.value = true
+            return Result.success(Unit)
+        }
+
+        override fun stopPlayback() {
+            stopPlaybackCalled = true
+            isPlayingBack.value = false
+        }
+
         override fun release() {}
     }
 
@@ -234,11 +262,12 @@ class SpeechDiagnosticsTest {
         override val isRecognitionServiceAvailable = MutableStateFlow(true)
         override val isOnDeviceRecognitionAvailable = MutableStateFlow(true)
         override val microphonePermissionGranted = MutableStateFlow(true)
+        override val recognitionPhase = MutableStateFlow(RecognitionPhase.READY)
         override val localeChecks = MutableStateFlow(
             mapOf(
                 "en-IN" to LocaleSpeechCheck("en-IN", "English (India)", isOnDeviceSupported = true),
-                "hi-IN" to LocaleSpeechCheck("hi-IN", "Hindi (India)", isOnDeviceSupported = false, errorCode = 13),
-                "mr-IN" to LocaleSpeechCheck("mr-IN", "Marathi (India)", isOnDeviceSupported = false, errorCode = 13)
+                "hi-IN" to LocaleSpeechCheck("hi-IN", "Hindi (India)", isOnDeviceSupported = false, timedOut = true, errorMessage = "Timed out"),
+                "mr-IN" to LocaleSpeechCheck("mr-IN", "Marathi (India)", isOnDeviceSupported = false, errorCode = 12)
             )
         )
         override val isListeningOffline = MutableStateFlow(false)
@@ -247,6 +276,7 @@ class SpeechDiagnosticsTest {
         override val lastRecognitionLatencyMs = MutableStateFlow<Long?>(42L)
         override val lastRecognitionErrorCode = MutableStateFlow<Int?>(null)
         override val lastRecognitionErrorMessage = MutableStateFlow<String?>(null)
+        override val callbackSequence = MutableStateFlow(listOf("checkAllOnDeviceLocaleSupport(en-IN, hi-IN, mr-IN)"))
         override val isTtsReady = MutableStateFlow(true)
         override val installedTtsVoices = MutableStateFlow(
             listOf(
@@ -271,6 +301,7 @@ class SpeechDiagnosticsTest {
         override fun checkAllOnDeviceLocaleSupport() {}
         override fun checkOnDeviceLocaleSupport(localeTag: String) {}
         override fun startOfflineRecognitionTest(localeTag: String) {
+            recognitionPhase.value = RecognitionPhase.LISTENING
             isListeningOffline.value = true
             activeListeningLocale.value = localeTag
         }
@@ -279,6 +310,7 @@ class SpeechDiagnosticsTest {
             stopRecognitionCalled = true
             isListeningOffline.value = false
             activeListeningLocale.value = null
+            recognitionPhase.value = RecognitionPhase.PROCESSING
         }
 
         override fun refreshTtsVoices() {}

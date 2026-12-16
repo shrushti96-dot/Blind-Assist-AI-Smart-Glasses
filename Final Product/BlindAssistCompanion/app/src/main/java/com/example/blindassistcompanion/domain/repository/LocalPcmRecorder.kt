@@ -10,8 +10,11 @@ interface LocalPcmRecorder {
     val lastRecording: StateFlow<PcmRecordingResult?>
     val lastError: StateFlow<String?>
     val isAudioFocusHeld: StateFlow<Boolean>
+    val isPlayingBack: StateFlow<Boolean>
 
     fun startRecording(outputWavFile: File): Result<Unit>
     fun stopRecording(): Result<PcmRecordingResult>
+    fun playLastRecording(): Result<Unit>
+    fun stopPlayback()
     fun release()
 }

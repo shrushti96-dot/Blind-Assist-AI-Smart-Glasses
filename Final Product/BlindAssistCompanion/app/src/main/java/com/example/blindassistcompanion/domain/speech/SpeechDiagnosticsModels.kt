@@ -37,11 +37,22 @@ interface OfflineSpeechToTextEngine {
     suspend fun transcribePcm16(samples: ShortArray, sampleRateHz: Int): Result<String>
 }
 
+enum class RecognitionPhase(val label: String) {
+    READY("Ready"),
+    CHECKING_SUPPORT("Checking support"),
+    LISTENING("Listening"),
+    PROCESSING("Processing"),
+    TRANSCRIPT_RECEIVED("Transcript received"),
+    LANGUAGE_UNAVAILABLE("Language unavailable"),
+    RECOGNITION_FAILED("Recognition failed")
+}
+
 data class LocaleSpeechCheck(
     val localeTag: String,
     val displayName: String,
     val isChecking: Boolean = false,
     val isOnDeviceSupported: Boolean? = null,
+    val timedOut: Boolean = false,
     val installedLanguages: List<String> = emptyList(),
     val supportedLanguages: List<String> = emptyList(),
     val errorCode: Int? = null,

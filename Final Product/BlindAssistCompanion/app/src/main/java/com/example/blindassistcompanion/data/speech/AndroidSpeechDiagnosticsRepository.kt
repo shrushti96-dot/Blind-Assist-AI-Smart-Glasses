@@ -26,6 +26,7 @@ import com.example.blindassistcompanion.domain.repository.TtsPreferencesReposito
 import com.example.blindassistcompanion.domain.speech.BluetoothAudioInspection
 import com.example.blindassistcompanion.domain.speech.LocaleSpeechCheck
 import com.example.blindassistcompanion.domain.speech.OfflineVoiceSelector
+import com.example.blindassistcompanion.domain.speech.RecognitionPhase
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsLocaleTestResult
 import com.example.blindassistcompanion.domain.speech.TtsVoiceInfo
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -58,6 +60,11 @@ object SpeechErrorMapper {
         else -> "UNKNOWN_ERROR ($errorCode)"
     }
 
+    fun phaseForRecognitionError(errorCode: Int?): RecognitionPhase = when (errorCode) {
+        12, 13 -> RecognitionPhase.LANGUAGE_UNAVAILABLE
+        else -> RecognitionPhase.RECOGNITION_FAILED
+    }
+
     fun describeTtsLanguageStatus(status: Int): String = when (status) {
         TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE -> "Available (country + variant)"
         TextToSpeech.LANG_COUNTRY_AVAILABLE -> "Available (country)"
@@ -75,6 +82,9 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
 ) : SpeechDiagnosticsRepository, TextToSpeech.OnInitListener {
 
     companion object {
+        const val SUPPORT_CHECK_TIMEOUT_MS = 5_000L
+        const val STOP_RESULT_TIMEOUT_MS = 3_000L
+
         val DIAGNOSTIC_LOCALES = linkedMapOf(
             "en-IN" to "English (India)",
             "hi-IN" to "Hindi (India)",
@@ -98,6 +108,9 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
 
     private val _microphonePermissionGranted = MutableStateFlow(false)
     override val microphonePermissionGranted: StateFlow<Boolean> = _microphonePermissionGranted.asStateFlow()
+
+    private val _recognitionPhase = MutableStateFlow(RecognitionPhase.READY)
+    override val recognitionPhase: StateFlow<RecognitionPhase> = _recognitionPhase.asStateFlow()
 
     private val _localeChecks = MutableStateFlow(
         DIAGNOSTIC_LOCALES.mapValues { (tag, label) ->
@@ -124,6 +137,9 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
     private val _lastRecognitionErrorMessage = MutableStateFlow<String?>(null)
     override val lastRecognitionErrorMessage: StateFlow<String?> = _lastRecognitionErrorMessage.asStateFlow()
 
+    private val _callbackSequence = MutableStateFlow<List<String>>(emptyList())
+    override val callbackSequence: StateFlow<List<String>> = _callbackSequence.asStateFlow()
+
     private val _isTtsReady = MutableStateFlow(false)
     override val isTtsReady: StateFlow<Boolean> = _isTtsReady.asStateFlow()
 
@@ -145,6 +161,8 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
     private var activeFocusRequest: AudioFocusRequest? = null
     private val pendingLocaleChecks = ArrayDeque<String>()
     private var isSupportCheckRunning = false
+    private var activeSupportTimeoutRunnable: Runnable? = null
+    private var activeStopTimeoutRunnable: Runnable? = null
     private var recognitionStartElapsedMs: Long = 0L
     private var speechEndElapsedMs: Long = 0L
 
@@ -187,11 +205,13 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
     override fun checkAllOnDeviceLocaleSupport() {
         refreshEnvironmentStatus()
         mainHandler.post {
+            activeSupportTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeSupportTimeoutRunnable = null
+            isSupportCheckRunning = false
             pendingLocaleChecks.clear()
             DIAGNOSTIC_LOCALES.keys.forEach { pendingLocaleChecks.addLast(it) }
-            if (!isSupportCheckRunning) {
-                runNextQueuedSupportCheck()
-            }
+            _callbackSequence.value = listOf("checkAllOnDeviceLocaleSupport(en-IN, hi-IN, mr-IN)")
+            runNextQueuedSupportCheck()
         }
     }
 
@@ -211,9 +231,13 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
         val localeTag = pendingLocaleChecks.removeFirstOrNull()
         if (localeTag == null) {
             isSupportCheckRunning = false
+            if (!_isListeningOffline.value && _recognitionPhase.value == RecognitionPhase.CHECKING_SUPPORT) {
+                _recognitionPhase.value = RecognitionPhase.READY
+            }
             return
         }
         isSupportCheckRunning = true
+        _recognitionPhase.value = RecognitionPhase.CHECKING_SUPPORT
         val label = DIAGNOSTIC_LOCALES[localeTag] ?: localeTag
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -226,6 +250,7 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                     errorMessage = "RecognitionSupport API requires Android 13 (API 33)+."
                 ))
             }
+            appendCallback("checkSupport($localeTag) -> unsupported (API < 33)")
             runNextQueuedSupportCheck()
             return
         }
@@ -240,6 +265,7 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                     errorMessage = "On-device recognition service unavailable on device (online fallback disabled)."
                 ))
             }
+            appendCallback("checkSupport($localeTag) -> isOnDeviceRecognitionAvailable=false")
             runNextQueuedSupportCheck()
             return
         }
@@ -264,6 +290,7 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                     errorMessage = "Failed creating on-device recognizer: ${e.localizedMessage}"
                 ))
             }
+            appendCallback("checkSupport($localeTag) -> createOnDeviceSpeechRecognizer threw ${e.javaClass.simpleName}")
             runNextQueuedSupportCheck()
             return
         }
@@ -274,19 +301,52 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
 
+        val completed = AtomicBoolean(false)
+        val timeoutRunnable = Runnable {
+            if (completed.compareAndSet(false, true)) {
+                _localeChecks.update { current ->
+                    current + (localeTag to LocaleSpeechCheck(
+                        localeTag = localeTag,
+                        displayName = label,
+                        isChecking = false,
+                        isOnDeviceSupported = false,
+                        timedOut = true,
+                        errorMessage = "Support check timed out after ${SUPPORT_CHECK_TIMEOUT_MS} ms (callback not received)."
+                    ))
+                }
+                appendCallback("checkSupport($localeTag) -> TIMEOUT (${SUPPORT_CHECK_TIMEOUT_MS}ms)")
+                try {
+                    checker.destroy()
+                } catch (_: Exception) {
+                }
+                activeSupportTimeoutRunnable = null
+                runNextQueuedSupportCheck()
+            }
+        }
+        activeSupportTimeoutRunnable = timeoutRunnable
+        mainHandler.postDelayed(timeoutRunnable, SUPPORT_CHECK_TIMEOUT_MS)
+
         checker.checkRecognitionSupport(
             intent,
             ContextCompat.getMainExecutor(context),
             object : RecognitionSupportCallback {
                 override fun onSupportResult(recognitionSupport: RecognitionSupport) {
+                    if (!completed.compareAndSet(false, true)) return
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    activeSupportTimeoutRunnable = null
+
                     val installed = recognitionSupport.installedOnDeviceLanguages
                     val supported = recognitionSupport.supportedOnDeviceLanguages
+                    val pending = recognitionSupport.pendingOnDeviceLanguages
                     val isLocaleInstalled = installed.any { it.equals(localeTag, ignoreCase = true) }
+                    val isLocalePending = pending.any { it.equals(localeTag, ignoreCase = true) }
                     val isLocaleSupported = isLocaleInstalled ||
                         supported.any { it.equals(localeTag, ignoreCase = true) }
                     val note = when {
                         isLocaleInstalled -> null
+                        isLocalePending -> "Offline language pack download pending."
                         isLocaleSupported -> "Supported offline, but language pack is not installed yet."
+                        installed.isNotEmpty() -> "Not in installedOnDeviceLanguages (installed: ${installed.joinToString()})."
                         else -> "Not listed in installed/supported on-device languages."
                     }
                     _localeChecks.update { current ->
@@ -295,27 +355,43 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
                             displayName = label,
                             isChecking = false,
                             isOnDeviceSupported = isLocaleInstalled,
+                            timedOut = false,
                             installedLanguages = installed,
                             supportedLanguages = supported,
                             errorMessage = note
                         ))
                     }
-                    checker.destroy()
+                    appendCallback(
+                        "checkSupport($localeTag) -> onSupportResult(installed=${installed.size}, supported=${supported.size}, match=$isLocaleInstalled)"
+                    )
+                    try {
+                        checker.destroy()
+                    } catch (_: Exception) {
+                    }
                     runNextQueuedSupportCheck()
                 }
 
                 override fun onError(error: Int) {
+                    if (!completed.compareAndSet(false, true)) return
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    activeSupportTimeoutRunnable = null
+
                     _localeChecks.update { current ->
                         current + (localeTag to LocaleSpeechCheck(
                             localeTag = localeTag,
                             displayName = label,
                             isChecking = false,
                             isOnDeviceSupported = false,
+                            timedOut = false,
                             errorCode = error,
                             errorMessage = SpeechErrorMapper.describeRecognitionError(error)
                         ))
                     }
-                    checker.destroy()
+                    appendCallback("checkSupport($localeTag) -> onError($error)")
+                    try {
+                        checker.destroy()
+                    } catch (_: Exception) {
+                    }
                     runNextQueuedSupportCheck()
                 }
             }
@@ -324,116 +400,216 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
 
     override fun startOfflineRecognitionTest(localeTag: String) {
         refreshEnvironmentStatus()
+        stopTts()
+        _callbackSequence.value = listOf("startOfflineRecognitionTest($localeTag)")
+        _lastRecognitionErrorCode.value = null
+        _lastRecognitionErrorMessage.value = null
+        _lastRecognitionLatencyMs.value = null
+
         if (!_microphonePermissionGranted.value) {
+            _recognitionPhase.value = RecognitionPhase.RECOGNITION_FAILED
             _lastRecognitionErrorCode.value = SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
             _lastRecognitionErrorMessage.value =
                 SpeechErrorMapper.describeRecognitionError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+            appendCallback("aborted: RECORD_AUDIO permission denied")
             return
         }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         ) {
+            _recognitionPhase.value = RecognitionPhase.LANGUAGE_UNAVAILABLE
             _lastRecognitionErrorCode.value = null
             _lastRecognitionErrorMessage.value =
                 "On-device SpeechRecognizer unavailable (no silent fallback to online recognition)."
+            appendCallback("aborted: isOnDeviceRecognitionAvailable=false")
             return
         }
 
-        if (!requestAudioFocus(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)) {
+        if (!requestAudioFocus(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)) {
+            _recognitionPhase.value = RecognitionPhase.RECOGNITION_FAILED
             _lastRecognitionErrorMessage.value = "Failed to acquire audio focus for speech recognition."
+            appendCallback("aborted: AudioFocus denied")
             return
         }
 
         mainHandler.post {
-            activeSpeechRecognizer?.destroy()
+            activeStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeStopTimeoutRunnable = null
+            try {
+                activeSpeechRecognizer?.destroy()
+            } catch (_: Exception) {
+            }
+
             val recognizer = try {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             } catch (e: Exception) {
                 abandonAudioFocus()
+                _recognitionPhase.value = RecognitionPhase.RECOGNITION_FAILED
                 _lastRecognitionErrorMessage.value = "createOnDeviceSpeechRecognizer failed: ${e.localizedMessage}"
+                appendCallback("createOnDeviceSpeechRecognizer threw ${e.javaClass.simpleName}")
                 return@post
             }
             activeSpeechRecognizer = recognizer
+            val loggedFirstRms = AtomicBoolean(false)
 
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    val delta = (SystemClock.elapsedRealtime() - recognitionStartElapsedMs).coerceAtLeast(0L)
                     _isListeningOffline.value = true
                     _activeListeningLocale.value = localeTag
-                    _lastRecognitionErrorCode.value = null
-                    _lastRecognitionErrorMessage.value = null
-                    _lastRecognitionLatencyMs.value = null
+                    _recognitionPhase.value = RecognitionPhase.LISTENING
                     speechEndElapsedMs = 0L
+                    appendCallback("onReadyForSpeech(+${delta}ms)")
                 }
 
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBeginningOfSpeech() {
+                    val delta = (SystemClock.elapsedRealtime() - recognitionStartElapsedMs).coerceAtLeast(0L)
+                    appendCallback("onBeginningOfSpeech(+${delta}ms)")
+                }
+
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (loggedFirstRms.compareAndSet(false, true)) {
+                        appendCallback("onRmsChanged(first=${"%.1f".format(Locale.US, rmsdB)}dB)")
+                    }
+                }
+
                 override fun onBufferReceived(buffer: ByteArray?) {}
+
                 override fun onEndOfSpeech() {
-                    _isListeningOffline.value = false
                     speechEndElapsedMs = SystemClock.elapsedRealtime()
+                    _isListeningOffline.value = false
+                    _recognitionPhase.value = RecognitionPhase.PROCESSING
+                    val delta = (speechEndElapsedMs - recognitionStartElapsedMs).coerceAtLeast(0L)
+                    appendCallback("onEndOfSpeech(+${delta}ms)")
                 }
 
                 override fun onError(error: Int) {
+                    activeStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    activeStopTimeoutRunnable = null
                     val ref = if (speechEndElapsedMs > 0L) speechEndElapsedMs else recognitionStartElapsedMs
-                    _lastRecognitionLatencyMs.value = if (ref > 0L) {
-                        (SystemClock.elapsedRealtime() - ref).coerceAtLeast(0L)
-                    } else null
+                    val latency = if (ref > 0L) (SystemClock.elapsedRealtime() - ref).coerceAtLeast(0L) else null
+                    _lastRecognitionLatencyMs.value = latency
                     _isListeningOffline.value = false
                     _activeListeningLocale.value = null
                     _lastRecognitionErrorCode.value = error
                     _lastRecognitionErrorMessage.value = SpeechErrorMapper.describeRecognitionError(error)
+                    _recognitionPhase.value = SpeechErrorMapper.phaseForRecognitionError(error)
+                    appendCallback("onError($error, latency=${latency ?: -1}ms)")
                     abandonAudioFocus()
-                    recognizer.destroy()
+                    try {
+                        recognizer.destroy()
+                    } catch (_: Exception) {
+                    }
                     if (activeSpeechRecognizer === recognizer) {
                         activeSpeechRecognizer = null
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
+                    activeStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    activeStopTimeoutRunnable = null
                     val ref = if (speechEndElapsedMs > 0L) speechEndElapsedMs else recognitionStartElapsedMs
-                    _lastRecognitionLatencyMs.value = if (ref > 0L) {
-                        (SystemClock.elapsedRealtime() - ref).coerceAtLeast(0L)
-                    } else null
+                    val latency = if (ref > 0L) (SystemClock.elapsedRealtime() - ref).coerceAtLeast(0L) else null
+                    _lastRecognitionLatencyMs.value = latency
                     _isListeningOffline.value = false
                     _activeListeningLocale.value = null
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    _lastTranscript.value = matches?.firstOrNull() ?: "(No speech text returned)"
+                    val transcript = matches?.firstOrNull()
+                    if (transcript.isNullOrBlank()) {
+                        _lastTranscript.value = null
+                        _recognitionPhase.value = RecognitionPhase.RECOGNITION_FAILED
+                        _lastRecognitionErrorMessage.value = "Recognizer returned empty transcript."
+                        appendCallback("onResults(empty, latency=${latency ?: -1}ms)")
+                    } else {
+                        _lastTranscript.value = transcript
+                        _recognitionPhase.value = RecognitionPhase.TRANSCRIPT_RECEIVED
+                        appendCallback("onResults(len=${transcript.length}, latency=${latency ?: -1}ms)")
+                    }
                     abandonAudioFocus()
-                    recognizer.destroy()
+                    try {
+                        recognizer.destroy()
+                    } catch (_: Exception) {
+                    }
                     if (activeSpeechRecognizer === recognizer) {
                         activeSpeechRecognizer = null
                     }
                 }
 
-                override fun onPartialResults(partialResults: Bundle?) {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                    if (!partial.isNullOrBlank()) {
+                        appendCallback("onPartialResults(len=${partial.length})")
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {
+                    appendCallback("onEvent($eventType)")
+                }
             })
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             }
             recognitionStartElapsedMs = SystemClock.elapsedRealtime()
             speechEndElapsedMs = 0L
+            _recognitionPhase.value = RecognitionPhase.LISTENING
+            _isListeningOffline.value = true
+            _activeListeningLocale.value = localeTag
+            appendCallback("startListening($localeTag, EXTRA_PREFER_OFFLINE=true)")
             recognizer.startListening(intent)
         }
     }
 
     override fun stopOfflineRecognitionTest() {
         mainHandler.post {
+            val recognizer = activeSpeechRecognizer ?: run {
+                _isListeningOffline.value = false
+                _activeListeningLocale.value = null
+                abandonAudioFocus()
+                return@post
+            }
+
+            _isListeningOffline.value = false
+            _recognitionPhase.value = RecognitionPhase.PROCESSING
+            appendCallback("stopListening() -> awaiting onResults/onError")
             try {
-                activeSpeechRecognizer?.stopListening()
-                activeSpeechRecognizer?.destroy()
+                recognizer.stopListening()
             } catch (_: Exception) {
             }
-            activeSpeechRecognizer = null
-            _isListeningOffline.value = false
-            _activeListeningLocale.value = null
-            abandonAudioFocus()
+
+            // Give the on-device recognizer a bounded window to deliver onResults before cleanup.
+            activeStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val stopTimeout = Runnable {
+                if (activeSpeechRecognizer === recognizer) {
+                    appendCallback("stopTimeout(${STOP_RESULT_TIMEOUT_MS}ms) -> destroy()")
+                    if (_recognitionPhase.value == RecognitionPhase.PROCESSING) {
+                        _recognitionPhase.value = RecognitionPhase.RECOGNITION_FAILED
+                        _lastRecognitionErrorMessage.value = "Recognizer stopped without delivering results."
+                    }
+                    _activeListeningLocale.value = null
+                    try {
+                        recognizer.destroy()
+                    } catch (_: Exception) {
+                    }
+                    activeSpeechRecognizer = null
+                    abandonAudioFocus()
+                }
+            }
+            activeStopTimeoutRunnable = stopTimeout
+            mainHandler.postDelayed(stopTimeout, STOP_RESULT_TIMEOUT_MS)
         }
+    }
+
+    private fun appendCallback(entry: String) {
+        _callbackSequence.update { (it + entry).takeLast(12) }
     }
 
     override fun onInit(status: Int) {
@@ -619,7 +795,20 @@ class AndroidSpeechDiagnosticsRepository @Inject constructor(
     }
 
     override fun release() {
-        stopOfflineRecognitionTest()
+        mainHandler.post {
+            activeSupportTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeSupportTimeoutRunnable = null
+            activeStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeStopTimeoutRunnable = null
+            try {
+                activeSpeechRecognizer?.destroy()
+            } catch (_: Exception) {
+            }
+            activeSpeechRecognizer = null
+            _isListeningOffline.value = false
+            _activeListeningLocale.value = null
+            abandonAudioFocus()
+        }
         stopTts()
         diagnosticTts?.shutdown()
         diagnosticTts = null

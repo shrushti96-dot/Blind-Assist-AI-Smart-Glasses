@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
@@ -94,7 +95,11 @@ class AndroidLocalPcmRecorder @Inject constructor(
     private val _isAudioFocusHeld = MutableStateFlow(false)
     override val isAudioFocusHeld: StateFlow<Boolean> = _isAudioFocusHeld.asStateFlow()
 
+    private val _isPlayingBack = MutableStateFlow(false)
+    override val isPlayingBack: StateFlow<Boolean> = _isPlayingBack.asStateFlow()
+
     private var audioRecord: AudioRecord? = null
+    private var mediaPlayer: MediaPlayer? = null
     private var recordingJob: Job? = null
     private var activeOutputFile: File? = null
     private var activeFocusRequest: AudioFocusRequest? = null
@@ -114,6 +119,7 @@ class AndroidLocalPcmRecorder @Inject constructor(
     }
 
     override fun startRecording(outputWavFile: File): Result<Unit> {
+        stopPlayback()
         if (_state.value == PcmRecorderState.RECORDING) {
             return Result.failure(IllegalStateException("PCM recording is already in progress."))
         }
@@ -285,7 +291,75 @@ class AndroidLocalPcmRecorder @Inject constructor(
         }
     }
 
+    override fun playLastRecording(): Result<Unit> {
+        if (_state.value == PcmRecorderState.RECORDING) {
+            return Result.failure(IllegalStateException("Stop recording before playing back WAV audio."))
+        }
+        val recording = _lastRecording.value
+            ?: return Result.failure(IllegalStateException("No saved WAV recording found."))
+        val wavFile = File(recording.filePath)
+        if (!wavFile.exists() || wavFile.length() <= WavHeaderUtil.HEADER_SIZE) {
+            return Result.failure(IllegalStateException("Recorded WAV file is empty or missing."))
+        }
+
+        stopPlayback()
+        if (!requestTransientAudioFocus(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)) {
+            val msg = "Unable to acquire audio focus for WAV playback."
+            _lastError.value = msg
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        return try {
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(wavFile.absolutePath)
+                setOnCompletionListener {
+                    stopPlayback()
+                }
+                setOnErrorListener { _, what, extra ->
+                    _lastError.value = "WAV playback error (what=$what, extra=$extra)"
+                    stopPlayback()
+                    true
+                }
+                prepare()
+                start()
+            }
+            mediaPlayer = player
+            _isPlayingBack.value = true
+            _lastError.value = null
+            Result.success(Unit)
+        } catch (e: Exception) {
+            stopPlayback()
+            val msg = "Failed playing WAV recording: ${e.localizedMessage}"
+            _lastError.value = msg
+            Result.failure(e)
+        }
+    }
+
+    override fun stopPlayback() {
+        try {
+            mediaPlayer?.let { player ->
+                if (player.isPlaying) {
+                    player.stop()
+                }
+                player.release()
+            }
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        _isPlayingBack.value = false
+        if (_state.value != PcmRecorderState.RECORDING) {
+            abandonAudioFocus()
+        }
+    }
+
     override fun release() {
+        stopPlayback()
         if (_state.value == PcmRecorderState.RECORDING) {
             stopRecording()
         } else {
@@ -297,13 +371,15 @@ class AndroidLocalPcmRecorder @Inject constructor(
         }
     }
 
-    private fun requestTransientAudioFocus(): Boolean {
+    private fun requestTransientAudioFocus(
+        focusGain: Int = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+    ): Boolean {
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
-        val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+        val focusRequest = AudioFocusRequest.Builder(focusGain)
             .setAudioAttributes(attrs)
             .setAcceptsDelayedFocusGain(false)
             .setOnAudioFocusChangeListener(focusChangeListener)

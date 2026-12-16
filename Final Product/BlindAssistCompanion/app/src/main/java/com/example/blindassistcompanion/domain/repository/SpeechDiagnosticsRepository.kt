@@ -2,6 +2,7 @@ package com.example.blindassistcompanion.domain.repository
 
 import com.example.blindassistcompanion.domain.speech.BluetoothAudioInspection
 import com.example.blindassistcompanion.domain.speech.LocaleSpeechCheck
+import com.example.blindassistcompanion.domain.speech.RecognitionPhase
 import com.example.blindassistcompanion.domain.speech.TtsLocaleTestResult
 import com.example.blindassistcompanion.domain.speech.TtsVoiceInfo
 import kotlinx.coroutines.flow.StateFlow
@@ -10,6 +11,7 @@ interface SpeechDiagnosticsRepository {
     val isRecognitionServiceAvailable: StateFlow<Boolean>
     val isOnDeviceRecognitionAvailable: StateFlow<Boolean>
     val microphonePermissionGranted: StateFlow<Boolean>
+    val recognitionPhase: StateFlow<RecognitionPhase>
     val localeChecks: StateFlow<Map<String, LocaleSpeechCheck>>
     val isListeningOffline: StateFlow<Boolean>
     val activeListeningLocale: StateFlow<String?>
@@ -17,6 +19,7 @@ interface SpeechDiagnosticsRepository {
     val lastRecognitionLatencyMs: StateFlow<Long?>
     val lastRecognitionErrorCode: StateFlow<Int?>
     val lastRecognitionErrorMessage: StateFlow<String?>
+    val callbackSequence: StateFlow<List<String>>
 
     val isTtsReady: StateFlow<Boolean>
     val installedTtsVoices: StateFlow<List<TtsVoiceInfo>>
