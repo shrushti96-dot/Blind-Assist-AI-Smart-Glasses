@@ -40,7 +40,7 @@ android {
         buildConfigField("String", "SARVAM_API_KEY", "\"$sarvamApiKey\"")
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
         buildConfigField("String", "BUILD_COMMIT", "\"$gitCommitShort\"")
-        buildConfigField("String", "BUILD_STAGE", "\"Stage 2H\"")
+        buildConfigField("String", "BUILD_STAGE", "\"Stage 2H.1\"")
         ndk {
             abiFilters += "arm64-v8a"
         }

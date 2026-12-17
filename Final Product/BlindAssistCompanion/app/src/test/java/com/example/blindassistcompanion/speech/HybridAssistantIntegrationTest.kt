@@ -583,7 +583,13 @@ class HybridAssistantIntegrationTest {
     ) : NativeEnglishRecognizer {
         var nextResult = result
         override fun isOnDeviceAvailable(): Boolean = available
-        override suspend fun recognizeOnceEnIn(timeoutMs: Long): Result<String> = nextResult
+        override suspend fun recognizeOnceEnIn(
+            timeoutMs: Long,
+            onReadyForSpeech: () -> Unit
+        ): Result<String> {
+            onReadyForSpeech()
+            return nextResult
+        }
         override fun cancel() {}
     }
 

@@ -288,16 +288,22 @@ class DashboardViewModel @Inject constructor(
         speechRecognitionManager.refreshConnectivity()
         whisperModelManager.refreshInstalledModels()
         bluetoothControlHandler.refreshConnectedAudioDevices()
+        assistantSessionStateMachine.refreshReadiness()
     }
 
     fun setPreferredLanguage(locale: SupportedTtsLocale) {
         ttsPreferencesRepository.setPreferredLocale(locale)
+        assistantSessionStateMachine.refreshReadiness()
         val confirm = when (locale) {
             SupportedTtsLocale.EN_IN -> "Language set to English."
             SupportedTtsLocale.HI_IN -> "भाषा हिन्दी चुनी गई।"
             SupportedTtsLocale.MR_IN -> "भाषा मराठी निवडली आहे."
         }
         audioArbitrator.announce(AudioPriority.GENERAL_FEEDBACK, confirm, locale, HapticCue.NONE)
+    }
+
+    fun stopSpeakingOnly() {
+        audioArbitrator.interruptAndClear()
     }
 
     fun setConversationMode(enabled: Boolean) {

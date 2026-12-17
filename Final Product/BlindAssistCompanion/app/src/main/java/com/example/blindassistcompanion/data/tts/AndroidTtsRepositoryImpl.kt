@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.Log
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
 import com.example.blindassistcompanion.domain.speech.OfflineVoiceAvailability
@@ -14,6 +15,7 @@ import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsVoiceInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,8 +40,15 @@ class AndroidTtsRepositoryImpl @Inject constructor(
     private val ttsPreferencesRepository: TtsPreferencesRepository
 ) : TtsRepository, TextToSpeech.OnInitListener {
 
+    companion object {
+        private const val TAG = "NeuroEdgeTts"
+    }
+
     private var tts: TextToSpeech? = null
+    @Volatile
     private var isInitialized = false
+    @Volatile
+    private var initDeferred = CompletableDeferred<Boolean>()
     private val utteranceWaiters = ConcurrentHashMap<String, CancellableContinuation<Unit>>()
 
     private val _offlineAvailability = MutableStateFlow<Map<String, OfflineVoiceAvailability>>(emptyMap())
@@ -56,7 +65,7 @@ class AndroidTtsRepositoryImpl @Inject constructor(
         if (status == TextToSpeech.SUCCESS) {
             val attrs = AudioAttributes.Builder()
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
                 .build()
             tts?.setAudioAttributes(attrs)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -77,6 +86,11 @@ class AndroidTtsRepositoryImpl @Inject constructor(
             isInitialized = true
             refreshOfflineAvailability()
             applyPreferencesForLocale(ttsPreferencesRepository.preferences.value.preferredLocale.tag)
+            initDeferred.complete(true)
+            Log.d(TAG, "Android TTS initialized successfully.")
+        } else {
+            initDeferred.complete(false)
+            Log.w(TAG, "Android TTS initialization failed status=$status")
         }
     }
 
@@ -109,10 +123,19 @@ class AndroidTtsRepositoryImpl @Inject constructor(
 
     override suspend fun speakAndAwait(text: String, localeTag: String?) {
         val targetTag = localeTag ?: ttsPreferencesRepository.preferences.value.preferredLocale.tag
-        val engine = tts ?: return
-        if (!isInitialized || text.isBlank()) return
+        if (text.isBlank()) return
+        if (!isInitialized) {
+            Log.d(TAG, "Waiting for TTS engine initialization before speaking...")
+            val ready = withTimeoutOrNull(2_000L) { initDeferred.await() } == true
+            if (!ready) {
+                Log.w(TAG, "TTS engine did not finish initializing within 2000ms.")
+                return
+            }
+        }
+        tts ?: return
         val utteranceId = "tts_await_${System.nanoTime()}"
-        withTimeoutOrNull(4_000L) {
+        val awaitTimeoutMs = maxOf(6_000L, minOf(20_000L, text.length * 140L))
+        withTimeoutOrNull(awaitTimeoutMs) {
             suspendCancellableCoroutine { cont ->
                 utteranceWaiters[utteranceId] = cont
                 cont.invokeOnCancellation { utteranceWaiters.remove(utteranceId) }
@@ -123,8 +146,8 @@ class AndroidTtsRepositoryImpl @Inject constructor(
                 }
             }
         }
-        // Small acoustic settle buffer so trailing speaker echo does not enter the mic.
-        delay(120L)
+        // Acoustic settle buffer so trailing speaker echo does not enter the mic.
+        delay(180L)
     }
 
     private fun enqueueUtterance(text: String, localeTag: String, utteranceId: String): Boolean {
@@ -148,6 +171,11 @@ class AndroidTtsRepositoryImpl @Inject constructor(
             putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
         }
         val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        if (rc != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "engine.speak failed rc=$rc locale=$localeTag")
+        } else {
+            Log.d(TAG, "Queued offline TTS [$localeTag]: ${text.take(60)}")
+        }
         return rc == TextToSpeech.SUCCESS
     }
 

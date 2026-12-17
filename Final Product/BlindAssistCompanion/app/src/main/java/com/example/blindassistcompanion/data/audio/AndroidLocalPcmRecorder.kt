@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
@@ -321,20 +322,39 @@ class AndroidLocalPcmRecorder @Inject constructor(
             var elapsedMs = 0L
             var speechDetected = false
             var silenceRunMs = 0L
+            var noiseFloorSum = 0.0
+            var noiseSamples = 0
+            var onsetThreshold = SPEECH_ONSET_RMS
+            var silenceThreshold = SILENCE_THRESHOLD_RMS
 
             while (_state.value == PcmRecorderState.RECORDING && elapsedMs < maxDurationMs) {
                 delay(pollMs)
                 elapsedMs += pollMs
                 val rms = latestChunkRms
-                if (rms >= SPEECH_ONSET_RMS) {
+
+                // Calibrate room noise floor during the first 240 ms before adapting thresholds.
+                if (elapsedMs <= 240L && rms > 0.0) {
+                    noiseFloorSum += rms
+                    noiseSamples++
+                    val avgFloor = noiseFloorSum / noiseSamples.toDouble()
+                    onsetThreshold = (avgFloor * 2.2).coerceIn(240.0, 900.0)
+                    silenceThreshold = (avgFloor * 1.45).coerceIn(140.0, 520.0)
+                }
+
+                if (rms >= onsetThreshold) {
                     speechDetected = true
                     silenceRunMs = 0L
-                } else if (speechDetected && rms < SILENCE_THRESHOLD_RMS) {
+                } else if (speechDetected && rms < silenceThreshold) {
                     silenceRunMs += pollMs
                     if (silenceRunMs >= silenceTimeoutMs) {
+                        Log.d(
+                            "NeuroEdgePcm",
+                            "Auto-stopped on trailing silence after ${elapsedMs}ms (onset=$onsetThreshold, sil=$silenceThreshold)"
+                        )
                         break
                     }
                 } else if (!speechDetected && elapsedMs >= noSpeechTimeoutMs) {
+                    Log.d("NeuroEdgePcm", "No speech onset after ${elapsedMs}ms (onset=$onsetThreshold)")
                     break
                 }
             }

@@ -6,6 +6,8 @@ sealed interface VoiceCommandIntent {
     data object DescribeSurroundings : VoiceCommandIntent
     data object ReadText : VoiceCommandIntent
     data object CheckDeviceStatus : VoiceCommandIntent
+    data object CheckGlasses : VoiceCommandIntent
+    data object CheckCamera : VoiceCommandIntent
     data object BatteryStatus : VoiceCommandIntent
     data object RepeatLastResponse : VoiceCommandIntent
     data object StopSpeaking : VoiceCommandIntent
@@ -73,8 +75,9 @@ object VoiceCommandRouter {
 
         if (matchesAny(
                 normalized,
-                "stop listening", "cancel listening", "cancel mic", "stop mic",
-                "सुनना बंद", "माइक बंद", "ऐकणे थांबवा"
+                "stop listening", "stop assistant", "exit assistant", "close assistant",
+                "cancel listening", "cancel mic", "stop mic",
+                "सुनना बंद", "असिस्टेंट बंद", "माइक बंद", "ऐकणे थांबवा", "असिस्टंट थांबवा"
             )
         ) {
             return VoiceCommandIntent.StopListening
@@ -124,7 +127,7 @@ object VoiceCommandRouter {
         // 4. Assistive feature commands
         if (matchesAny(
                 normalized,
-                "repeat", "say again", "repeat last response", "pardon",
+                "repeat that", "repeat last response", "repeat", "say again", "say that again", "pardon",
                 "दोहराएं", "फिर से बोलो", "पुन्हा सांगा", "परत सांगा"
             )
         ) {
@@ -162,8 +165,26 @@ object VoiceCommandRouter {
 
         if (matchesAny(
                 normalized,
-                "device status", "camera status", "glasses status", "connection status",
-                "check status", "डिवाइस स्टेटस", "कैमरा स्टेटस", "उपकरण स्थिती", "कॅमेरा स्थिती"
+                "check glasses", "glasses status", "are glasses connected", "bluetooth glasses",
+                "चश्मा चेक", "चश्मा स्टेटस", "चष्मा स्थिती"
+            )
+        ) {
+            return VoiceCommandIntent.CheckGlasses
+        }
+
+        if (matchesAny(
+                normalized,
+                "check camera", "camera status", "is camera connected",
+                "कैमरा चेक", "कैमरा स्टेटस", "कॅमेरा स्थिती"
+            )
+        ) {
+            return VoiceCommandIntent.CheckCamera
+        }
+
+        if (matchesAny(
+                normalized,
+                "device status", "connection status", "check status",
+                "डिवाइस स्टेटस", "उपकरण स्थिती"
             )
         ) {
             return VoiceCommandIntent.CheckDeviceStatus
@@ -171,17 +192,17 @@ object VoiceCommandRouter {
 
         if (matchesAny(
                 normalized,
-                "activate assistant", "start assistant", "hey neuroedge", "neuroedge",
-                "असिस्टेंट शुरू", "असिस्टंट सुरू"
+                "hey neuro", "hi neuro", "activate assistant", "start assistant", "hey neuroedge", "neuroedge",
+                "असिस्टेंट चालू करो", "असिस्टेंट शुरू", "असिस्टंट सुरू कर", "असिस्टंट सुरू"
             )
         ) {
             return VoiceCommandIntent.ActivateAssistant
         }
 
-        if (normalized == "help" || matchesAny(
+        if (matchesAny(
                 normalized,
-                "what can you do", "help commands", "voice commands",
-                "मदद विकल्प", "कमांड बताओ", "आवाज कमांड", "मदत पर्याय"
+                "what can you do", "help", "commands", "available commands", "help commands",
+                "voice commands", "सहायता", "मदत", "मदद विकल्प", "कमांड बताओ", "आवाज कमांड", "मदत पर्याय"
             )
         ) {
             return VoiceCommandIntent.Help

@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import com.example.blindassistcompanion.domain.assistant.AssistantSessionStateMachine
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
@@ -66,15 +67,21 @@ private val SettingsTextOnAccent = Color(0xFF142822)
 @HiltViewModel
 class AssistiveAudioSettingsViewModel @Inject constructor(
     private val audioArbitrator: AudioArbitrator,
-    private val bluetoothControlHandler: BluetoothControlHandler
+    private val bluetoothControlHandler: BluetoothControlHandler,
+    private val assistantSessionStateMachine: AssistantSessionStateMachine
 ) : ViewModel() {
     val isBluetoothConnected = audioArbitrator.isBluetoothAudioConnected
     val bluetoothDeviceName = audioArbitrator.bluetoothDeviceName
     val speakerFallbackEnabled = audioArbitrator.speakerFallbackEnabled
+    val conversationMode = assistantSessionStateMachine.conversationMode
     val buttonNote = bluetoothControlHandler.buttonCapabilityNote
 
     fun setSpeakerFallback(enabled: Boolean) {
         audioArbitrator.setSpeakerFallbackEnabled(enabled)
+    }
+
+    fun setConversationMode(enabled: Boolean) {
+        assistantSessionStateMachine.setConversationMode(enabled)
     }
 
     fun refreshAudioDevices() {
@@ -96,6 +103,7 @@ fun SettingsScreen(
     val btConnected by audioSettingsViewModel.isBluetoothConnected.collectAsState()
     val btDeviceName by audioSettingsViewModel.bluetoothDeviceName.collectAsState()
     val speakerFallback by audioSettingsViewModel.speakerFallbackEnabled.collectAsState()
+    val conversationMode by audioSettingsViewModel.conversationMode.collectAsState()
 
     val prefs = uiState.ttsPreferences
     val isOfflineModelInstalled = WhisperModelVariant.TINY_Q5_1 in uiState.whisperModelState.installedVariants
@@ -417,6 +425,60 @@ fun SettingsScreen(
                 ) {
                     Text("Advanced Speech & Audio Diagnostics", color = Color.White)
                 }
+            }
+
+            SettingsCard(title = "Assistant Conversation") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Follow-up conversation mode",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Keep listening for another question right after speaking a reply.",
+                            color = Color(0xFFB5BAC9),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = conversationMode,
+                        onCheckedChange = { audioSettingsViewModel.setConversationMode(it) },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Follow-up conversation mode"
+                            stateDescription = if (conversationMode) "Enabled" else "Disabled"
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SettingsTextOnAccent,
+                            checkedTrackColor = SettingsAccentTeal,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFF2B2E42)
+                        )
+                    )
+                }
+            }
+
+            SettingsCard(title = "About NeuroEdge") {
+                Text(
+                    text = "NeuroEdge — Assistive Companion V2",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Developed by Team NeuroEdge",
+                    color = SettingsAccentTeal,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text("Samarth Kale", color = Color(0xFFD5D9E4), fontSize = 13.sp)
+                Text("Shrushti Shinde", color = Color(0xFFD5D9E4), fontSize = 13.sp)
+                Text("Shrikant Kudale", color = Color(0xFFD5D9E4), fontSize = 13.sp)
             }
 
             Spacer(modifier = Modifier.height(12.dp))

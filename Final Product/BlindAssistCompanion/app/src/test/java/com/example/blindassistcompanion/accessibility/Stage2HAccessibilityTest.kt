@@ -296,6 +296,121 @@ class Stage2HAccessibilityTest {
         assertTrue(tts.spoken.any { it.contains("cancelled", ignoreCase = true) })
     }
 
+    @Test
+    fun voiceCommandRouter_handlesSection6CommandsAndSessionActivationPhrases() {
+        assertEquals(VoiceCommandIntent.Help, VoiceCommandRouter.route("Help", SupportedTtsLocale.EN_IN))
+        assertEquals(VoiceCommandIntent.Help, VoiceCommandRouter.route("What can you do?", SupportedTtsLocale.EN_IN))
+        assertEquals(VoiceCommandIntent.CheckDeviceStatus, VoiceCommandRouter.route("Device status", SupportedTtsLocale.EN_IN))
+        assertEquals(VoiceCommandIntent.CheckGlasses, VoiceCommandRouter.route("Check glasses", SupportedTtsLocale.EN_IN))
+        assertEquals(VoiceCommandIntent.CheckCamera, VoiceCommandRouter.route("Check camera", SupportedTtsLocale.EN_IN))
+        assertEquals(VoiceCommandIntent.RepeatLastResponse, VoiceCommandRouter.route("Repeat that", SupportedTtsLocale.EN_IN))
+        assertEquals(VoiceCommandIntent.StopSpeaking, VoiceCommandRouter.route("Stop speaking", SupportedTtsLocale.EN_IN))
+        assertEquals(VoiceCommandIntent.StopListening, VoiceCommandRouter.route("Stop assistant", SupportedTtsLocale.EN_IN))
+        assertEquals(
+            VoiceCommandIntent.ChangePreferredLanguage(SupportedTtsLocale.EN_IN),
+            VoiceCommandRouter.route("Speak English", SupportedTtsLocale.EN_IN)
+        )
+        assertEquals(
+            VoiceCommandIntent.ChangePreferredLanguage(SupportedTtsLocale.HI_IN),
+            VoiceCommandRouter.route("Speak Hindi", SupportedTtsLocale.EN_IN)
+        )
+        assertEquals(
+            VoiceCommandIntent.ChangePreferredLanguage(SupportedTtsLocale.MR_IN),
+            VoiceCommandRouter.route("Speak Marathi", SupportedTtsLocale.EN_IN)
+        )
+        assertTrue(VoiceCommandRouter.route("Emergency help", SupportedTtsLocale.EN_IN) is VoiceCommandIntent.EmergencyHelp)
+        assertEquals(VoiceCommandIntent.CancelEmergency, VoiceCommandRouter.route("Cancel emergency", SupportedTtsLocale.EN_IN))
+
+        assertEquals(VoiceCommandIntent.ActivateAssistant, VoiceCommandRouter.route("Hey Neuro", SupportedTtsLocale.EN_IN))
+        assertEquals(VoiceCommandIntent.ActivateAssistant, VoiceCommandRouter.route("Activate assistant", SupportedTtsLocale.EN_IN))
+        assertEquals(
+            VoiceCommandIntent.ActivateAssistant,
+            VoiceCommandRouter.route("असिस्टेंट चालू करो", SupportedTtsLocale.HI_IN, fromOfflineWhisper = true)
+        )
+        assertEquals(
+            VoiceCommandIntent.ActivateAssistant,
+            VoiceCommandRouter.route("असिस्टंट सुरू कर", SupportedTtsLocale.MR_IN, fromOfflineWhisper = true)
+        )
+    }
+
+    @Test
+    fun assistantSessionStateMachine_doesNotReportReadyWhenProviderUnavailableAndEntersListeningOnlyOnCaptureStart() = runTest {
+        val tempCache = kotlin.io.path.createTempDirectory("sm_2h1_test").toFile()
+        try {
+            val tts = FakeTtsRepo()
+            val arbitrator = CentralAudioArbitrator(
+                ttsRepository = tts,
+                speechRecognitionManager = null,
+                cuePlayer = FeedbackCuePlayer {},
+                isTalkBackTouchExplorationActive = { false },
+                initialLocaleProvider = { SupportedTtsLocale.EN_IN }
+            )
+            arbitrator.updateBluetoothAudioState(true, "Glasses")
+
+            val cameraRepo = CameraRepositoryImpl(
+                Esp32CameraSourcePlaceholder(),
+                SampleImageCameraSource({ SampleFramePayload(byteArrayOf(1), 10, 10) }),
+                backgroundScope
+            )
+
+            // 1. Provider unavailable -> never claims READY or enters LISTENING
+            val unavailableMgr = FakeSpeechManager(
+                result = Result.failure(IllegalStateException("Unavailable")),
+                providerReady = false
+            )
+            val unavailableSm = AssistantSessionStateMachine(
+                cacheDirProvider = { tempCache },
+                speechRecognitionManager = unavailableMgr,
+                audioArbitrator = arbitrator,
+                ttsPreferencesRepository = FakePrefsRepo(),
+                cameraRepository = cameraRepo,
+                generativeAiRepository = FakeAiRepo(),
+                whisperModelManager = FakeModelMgr(),
+                bluetoothControlHandler = null
+            )
+            assertEquals(AssistantSessionState.IDLE, unavailableSm.state.value)
+            unavailableSm.startOrToggleSession()
+            advanceUntilIdle()
+            assertEquals(AssistantSessionState.ERROR, unavailableSm.state.value)
+
+            // 2. Disconnected camera on "What is in front of me?" -> honest camera disconnected reply, zero cloud calls
+            var captureTriggeredState: AssistantSessionState? = null
+            val readyMgr = FakeSpeechManager(
+                result = Result.success(
+                    HybridSpeechResult(
+                        transcript = "What is in front of me?",
+                        localeTag = "en-IN",
+                        engineType = SpeechEngineType.ANDROID_ON_DEVICE,
+                        providerLabel = "Native",
+                        isOnline = false
+                    )
+                ),
+                providerReady = true
+            )
+            val readySm = AssistantSessionStateMachine(
+                cacheDirProvider = { tempCache },
+                speechRecognitionManager = readyMgr,
+                audioArbitrator = arbitrator,
+                ttsPreferencesRepository = FakePrefsRepo(),
+                cameraRepository = cameraRepo,
+                generativeAiRepository = FakeAiRepo(),
+                whisperModelManager = FakeModelMgr(),
+                bluetoothControlHandler = null
+            )
+            readyMgr.onCaptureHook = { captureTriggeredState = readySm.state.value }
+            assertEquals(AssistantSessionState.READY, readySm.state.value)
+            readySm.startOrToggleSession()
+            // Before coroutine advances or capture starts, state must NOT falsely be LISTENING
+            assertEquals(AssistantSessionState.PROCESSING, readySm.state.value)
+            advanceUntilIdle()
+            assertEquals(AssistantSessionState.LISTENING, captureTriggeredState)
+            assertTrue(readySm.lastResponseText.value?.contains("Camera disconnected", ignoreCase = true) == true)
+            assertEquals(AssistantSessionState.READY, readySm.state.value)
+        } finally {
+            tempCache.deleteRecursively()
+        }
+    }
+
     private class FakeTtsRepo : TtsRepository {
         val spoken = mutableListOf<String>()
         var stopCount = 0
@@ -336,7 +451,11 @@ class Stage2HAccessibilityTest {
         override fun reportModelError(message: String) {}
     }
 
-    private class FakeSpeechManager(private val result: Result<HybridSpeechResult>) : SpeechRecognitionManager {
+    private class FakeSpeechManager(
+        private val result: Result<HybridSpeechResult>,
+        private val providerReady: Boolean = true
+    ) : SpeechRecognitionManager {
+        var onCaptureHook: (() -> Unit)? = null
         override val engineSelection = MutableStateFlow(SpeechEngineSelection.AUTO_ROUTED)
         override val activeMicOwner = MutableStateFlow(ActiveMicOwner.NONE)
         override val lastRouteDecision = MutableStateFlow(
@@ -347,7 +466,16 @@ class Stage2HAccessibilityTest {
         override fun setEngineSelection(selection: SpeechEngineSelection) {}
         override fun evaluateRoute(localeTag: String, isNativeVerifiedOffline: Boolean) = lastRouteDecision.value
         override fun refreshConnectivity() = false
-        override suspend fun recognizeSingleUtterance(locale: SupportedTtsLocale, outputWavFile: File) = result
+        override fun isSpeechProviderReady(locale: SupportedTtsLocale) = providerReady
+        override suspend fun recognizeSingleUtterance(
+            locale: SupportedTtsLocale,
+            outputWavFile: File,
+            onCaptureStarted: () -> Unit
+        ): Result<HybridSpeechResult> {
+            onCaptureStarted()
+            onCaptureHook?.invoke()
+            return result
+        }
         override fun stopActiveRecognition() {}
         override fun acquireMicForNativeStt() = Result.success(Unit)
         override fun releaseNativeStt() {}

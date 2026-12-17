@@ -1,5 +1,6 @@
 package com.example.blindassistcompanion.domain.assistant
 
+import android.util.Log
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.audio.AudioPriority
 import com.example.blindassistcompanion.domain.audio.HapticCue
@@ -143,14 +144,26 @@ class AssistantSessionStateMachine(
         bluetoothControlHandler = bluetoothControlHandler
     )
 
+    companion object {
+        private const val TAG = "NeuroEdgeAssistant"
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sessionLock = Any()
     private var activeJob: Job? = null
 
-    private val _state = MutableStateFlow(AssistantSessionState.READY)
+    private val _state = MutableStateFlow(
+        if (speechRecognitionManager.isSpeechProviderReady(ttsPreferencesRepository.preferences.value.preferredLocale)) {
+            AssistantSessionState.READY
+        } else {
+            AssistantSessionState.IDLE
+        }
+    )
     val state: StateFlow<AssistantSessionState> = _state.asStateFlow()
 
-    private val _statusText = MutableStateFlow("Assistant ready")
+    private val _statusText = MutableStateFlow(
+        if (_state.value == AssistantSessionState.READY) "Ready to assist" else "Speech setup required"
+    )
     val statusText: StateFlow<String> = _statusText.asStateFlow()
 
     private val _lastTranscript = MutableStateFlow<String?>(null)
@@ -180,18 +193,46 @@ class AssistantSessionStateMachine(
         )
     }
 
+    fun refreshReadiness() {
+        val cur = _state.value
+        if (cur == AssistantSessionState.LISTENING ||
+            cur == AssistantSessionState.PROCESSING ||
+            cur == AssistantSessionState.SPEAKING
+        ) {
+            return
+        }
+        val locale = ttsPreferencesRepository.preferences.value.preferredLocale
+        val ready = speechRecognitionManager.isSpeechProviderReady(locale)
+        _state.value = if (ready) AssistantSessionState.READY else AssistantSessionState.IDLE
+        _statusText.value = if (ready) "Ready to assist" else "Speech setup required"
+    }
+
     fun startOrToggleSession(onRequestOpenDeviceStatus: () -> Unit = {}) {
         synchronized(sessionLock) {
             if (_state.value == AssistantSessionState.LISTENING ||
                 _state.value == AssistantSessionState.PROCESSING ||
                 _state.value == AssistantSessionState.SPEAKING
             ) {
+                runCatching { Log.d(TAG, "Assistant session stopped by toggle from state=${_state.value}") }
                 stopSession()
                 return
             }
-            _state.value = AssistantSessionState.LISTENING
         }
 
+        val locale = ttsPreferencesRepository.preferences.value.preferredLocale
+        val providerReady = speechRecognitionManager.isSpeechProviderReady(locale)
+        if (!providerReady) {
+            val msg = LocalizedAssistiveMessages.offlineFeatureUnavailable(locale, "Speech recognition")
+            runCatching { Log.w(TAG, "Blocked assistant start: no ready speech provider for ${locale.tag}") }
+            _state.value = AssistantSessionState.ERROR
+            _statusText.value = msg
+            audioArbitrator.announce(AudioPriority.ASSISTANT_RESPONSE, msg, locale, HapticCue.ATTENTION)
+            return
+        }
+
+        runCatching { Log.d(TAG, "Starting assistant session locale=${locale.tag}") }
+        _state.value = AssistantSessionState.PROCESSING
+        _statusText.value = LocalizedAssistiveMessages.listening(locale)
         bluetoothControlHandler?.startAssistiveMediaSession()
         activeJob = scope.launch {
             runAssistiveLoop(onRequestOpenDeviceStatus)
@@ -281,11 +322,17 @@ class AssistantSessionStateMachine(
                     )
                 }
 
-                _state.value = AssistantSessionState.LISTENING
-                _statusText.value = LocalizedAssistiveMessages.listening(locale)
-
+                // Do NOT mark LISTENING until audio capture has actually started (callback below).
                 val wavFile = File(cacheDirProvider(), "assistive_turn_pcm16.wav")
-                val sttRes = speechRecognitionManager.recognizeSingleUtterance(locale, wavFile)
+                val sttRes = speechRecognitionManager.recognizeSingleUtterance(
+                    locale = locale,
+                    outputWavFile = wavFile,
+                    onCaptureStarted = {
+                        runCatching { Log.d(TAG, "Microphone capture confirmed started (${locale.tag})") }
+                        _state.value = AssistantSessionState.LISTENING
+                        _statusText.value = LocalizedAssistiveMessages.listening(locale)
+                    }
+                )
                 if (sttRes.isFailure) {
                     val err = sttRes.exceptionOrNull()
                     if (err is InterruptedException) {
@@ -307,6 +354,12 @@ class AssistantSessionStateMachine(
                 }
 
                 val recognized = sttRes.getOrThrow()
+                runCatching {
+                    Log.d(
+                        TAG,
+                        "Recognized [${recognized.providerLabel}] (${recognized.localeTag}): \"${recognized.transcript}\""
+                    )
+                }
                 _lastTranscript.value = recognized.transcript
                 _state.value = AssistantSessionState.PROCESSING
                 _statusText.value = LocalizedAssistiveMessages.processingDelayed(locale)
@@ -375,6 +428,22 @@ class AssistantSessionStateMachine(
                     is VoiceCommandIntent.ReadText -> {
                         LocalizedAssistiveMessages.readTextNotIntegrated(locale)
                     }
+                    is VoiceCommandIntent.CheckGlasses -> {
+                        val glassesConnected = bluetoothControlHandler?.glassesState?.value == GlassesConnectionState.CONNECTED
+                        when (locale) {
+                            SupportedTtsLocale.EN_IN -> if (glassesConnected) "Bluetooth glasses connected." else "Bluetooth glasses disconnected."
+                            SupportedTtsLocale.HI_IN -> if (glassesConnected) "ब्लूटूथ चश्मा जुड़ा है।" else "ब्लूटूथ चश्मा डिस्कनेक्ट है।"
+                            SupportedTtsLocale.MR_IN -> if (glassesConnected) "ब्लूटूथ चष्मा जोडलेला आहे." else "ब्लूटूथ चष्मा डिस्कनेक्ट आहे."
+                        }
+                    }
+                    is VoiceCommandIntent.CheckCamera -> {
+                        val camConnected = cameraRepository.connectionState.value is CameraConnectionState.Connected
+                        when (locale) {
+                            SupportedTtsLocale.EN_IN -> if (camConnected) "Camera connected." else WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale)
+                            SupportedTtsLocale.HI_IN -> if (camConnected) "कैमरा जुड़ा है।" else WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale)
+                            SupportedTtsLocale.MR_IN -> if (camConnected) "कॅमेरा जोडलेला आहे." else WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale)
+                        }
+                    }
                     is VoiceCommandIntent.CheckDeviceStatus -> {
                         onRequestOpenDeviceStatus()
                         announceDeviceStatus(speakAloud = false)
@@ -425,7 +494,10 @@ class AssistantSessionStateMachine(
     private suspend fun handleVisualQuestion(question: String, locale: SupportedTtsLocale): String {
         val frameRes = cameraRepository.captureLatestFrame()
         val imageBytes = frameRes.getOrNull()?.imageBytes ?: ByteArray(0)
-        val camConnected = imageBytes.isNotEmpty()
+            val camConnected = cameraRepository.connectionState.value is CameraConnectionState.Connected && imageBytes.isNotEmpty()
+        if (!camConnected) {
+            return WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale)
+        }
         val isOnline = speechRecognitionManager.refreshConnectivity()
 
         if (isOnline && generativeAiRepository.isConfigured) {
@@ -444,18 +516,9 @@ class AssistantSessionStateMachine(
         }
 
         return when (locale) {
-            SupportedTtsLocale.EN_IN -> {
-                val camPart = if (camConnected) "" else WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale) + " "
-                "${camPart}Heard: \"$question\". Offline visual scene AI is not integrated yet."
-            }
-            SupportedTtsLocale.HI_IN -> {
-                val camPart = if (camConnected) "" else WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale) + " "
-                "${camPart}सुना गया: \"$question\"। ऑफलाइन विजुअल एआई अभी उपलब्ध नहीं है।"
-            }
-            SupportedTtsLocale.MR_IN -> {
-                val camPart = if (camConnected) "" else WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale) + " "
-                "${camPart}ऐकले: \"$question\". ऑफलाइन व्हिज्युअल एआय अद्याप उपलब्ध नाही."
-            }
+            SupportedTtsLocale.EN_IN -> "Heard: \"$question\". Offline visual scene AI is not integrated yet."
+            SupportedTtsLocale.HI_IN -> "सुना गया: \"$question\"। ऑफलाइन विजुअल एआई अभी उपलब्ध नहीं है।"
+            SupportedTtsLocale.MR_IN -> "ऐकले: \"$question\". ऑफलाइन व्हिज्युअल एआय अद्याप उपलब्ध नाही."
         }
     }
 }

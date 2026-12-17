@@ -193,9 +193,11 @@ interface SpeechRecognitionManager {
     fun setEngineSelection(selection: SpeechEngineSelection)
     fun evaluateRoute(localeTag: String, isNativeVerifiedOffline: Boolean): SpeechRouteDecision
     fun refreshConnectivity(): Boolean
+    fun isSpeechProviderReady(locale: SupportedTtsLocale): Boolean = true
     suspend fun recognizeSingleUtterance(
         locale: SupportedTtsLocale,
-        outputWavFile: File
+        outputWavFile: File,
+        onCaptureStarted: () -> Unit = {}
     ): Result<HybridSpeechResult>
     fun stopActiveRecognition()
 

@@ -1,3 +1,4 @@
+
 package com.example.blindassistcompanion.data.audio
 
 import android.content.Context
@@ -12,6 +13,7 @@ import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.audio.AudioPriority
 import com.example.blindassistcompanion.domain.audio.FeedbackCuePlayer
 import com.example.blindassistcompanion.domain.audio.HapticCue
+import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
@@ -22,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +36,8 @@ import javax.inject.Singleton
 class AndroidFeedbackCuePlayer @Inject constructor(
     @ApplicationContext private val context: Context
 ) : FeedbackCuePlayer {
+
+    private val cueScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun playCue(cue: HapticCue) {
         if (cue == HapticCue.NONE) return
@@ -68,11 +73,16 @@ class AndroidFeedbackCuePlayer @Inject constructor(
                 } else {
                     ToneGenerator.TONE_PROP_ACK
                 }
-                val tg = ToneGenerator(AudioManager.STREAM_ACCESSIBILITY, 45)
-                try {
-                    tg.startTone(tone, 90)
-                } finally {
-                    tg.release()
+                cueScope.launch {
+                    var tg: ToneGenerator? = null
+                    try {
+                        tg = ToneGenerator(AudioManager.STREAM_MUSIC, 55)
+                        tg.startTone(tone, 110)
+                        delay(150L)
+                    } catch (_: Exception) {
+                    } finally {
+                        runCatching { tg?.release() }
+                    }
                 }
             }
         }
@@ -93,7 +103,8 @@ class CentralAudioArbitrator(
         @ApplicationContext context: Context,
         ttsRepository: TtsRepository,
         speechRecognitionManager: SpeechRecognitionManager,
-        cuePlayer: FeedbackCuePlayer
+        cuePlayer: FeedbackCuePlayer,
+        ttsPreferencesRepository: TtsPreferencesRepository
     ) : this(
         ttsRepository = ttsRepository,
         speechRecognitionManager = speechRecognitionManager,
@@ -102,7 +113,7 @@ class CentralAudioArbitrator(
             val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
             am?.isEnabled == true && am.isTouchExplorationEnabled
         },
-        initialLocaleProvider = { SupportedTtsLocale.EN_IN }
+        initialLocaleProvider = { ttsPreferencesRepository.preferences.value.preferredLocale }
     )
 
     private val arbitrationLock = Any()

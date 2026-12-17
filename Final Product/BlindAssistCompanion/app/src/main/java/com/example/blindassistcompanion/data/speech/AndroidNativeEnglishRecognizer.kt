@@ -11,6 +11,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellableContinuation
@@ -22,7 +23,10 @@ import kotlin.coroutines.resume
 
 interface NativeEnglishRecognizer {
     fun isOnDeviceAvailable(): Boolean
-    suspend fun recognizeOnceEnIn(timeoutMs: Long = 10_000L): Result<String>
+    suspend fun recognizeOnceEnIn(
+        timeoutMs: Long = 7_000L,
+        onReadyForSpeech: () -> Unit = {}
+    ): Result<String>
     fun cancel()
 }
 
@@ -47,7 +51,10 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
     }
 
-    override suspend fun recognizeOnceEnIn(timeoutMs: Long): Result<String> {
+    override suspend fun recognizeOnceEnIn(
+        timeoutMs: Long,
+        onReadyForSpeech: () -> Unit
+    ): Result<String> {
         if (!isOnDeviceAvailable()) {
             return Result.failure(IllegalStateException("Android on-device English STT unavailable."))
         }
@@ -75,7 +82,10 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
                     activeRecognizer = recognizer
 
                     recognizer.setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {}
+                        override fun onReadyForSpeech(params: Bundle?) {
+                            Log.d("NeuroEdgeNativeStt", "onReadyForSpeech (en-IN)")
+                            onReadyForSpeech()
+                        }
                         override fun onBeginningOfSpeech() {}
                         override fun onRmsChanged(rmsdB: Float) {}
                         override fun onBufferReceived(buffer: ByteArray?) {}
@@ -85,6 +95,7 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
 
                         override fun onError(error: Int) {
                             val desc = SpeechErrorMapper.describeRecognitionError(error)
+                            Log.w("NeuroEdgeNativeStt", "onError=$error ($desc)")
                             cleanupRecognizer(recognizer)
                             activeContinuation = null
                             if (cont.isActive) {
@@ -96,6 +107,7 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
                             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                                 ?.firstOrNull()
                                 ?.trim()
+                            Log.d("NeuroEdgeNativeStt", "onResults text=${text ?: "<empty>"}")
                             cleanupRecognizer(recognizer)
                             activeContinuation = null
                             if (cont.isActive) {

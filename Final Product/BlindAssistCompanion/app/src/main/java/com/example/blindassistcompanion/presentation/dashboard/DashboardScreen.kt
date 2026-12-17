@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,18 +26,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MonitorHeart
+import androidx.compose.material.icons.outlined.PhoneInTalk
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.Error
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Sensors
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,11 +44,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -57,7 +55,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -68,6 +69,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -82,13 +85,13 @@ import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 
 private val AssistiveBackground = Color(0xFF0B0B0F)
 private val AssistiveCardBg = Color(0xFF13131D)
-private val AssistiveCardBorder = Color(0xFF2C2C3C)
-private val AssistiveSecondaryBg = Color(0xFF2B2E42)
+private val AssistiveCardBorder = Color(0xFF232433)
+private val AssistiveSecondaryBg = Color(0xFF222430)
 private val AssistiveTealAccent = Color(0xFF80B8A8)
 private val AssistiveOnTealText = Color(0xFF142822)
 private val AssistiveMutedText = Color(0xFFB5BAC9)
 private val AssistiveWarningAmber = Color(0xFFFFCC80)
-private val AssistiveEmergencyRed = Color(0xFFD32F2F)
+private val AssistiveEmergencyRed = Color(0xFF9E2A35)
 
 @Composable
 fun DashboardScreen(
@@ -139,6 +142,31 @@ fun DashboardScreen(
         permissionsLauncher.launch(perms)
     }
 
+    val isListening = uiState.sessionState == AssistantSessionState.LISTENING
+    val isProcessing = uiState.sessionState == AssistantSessionState.PROCESSING
+    val isSpeaking = uiState.sessionState == AssistantSessionState.SPEAKING
+    val isSessionActive = isListening || isProcessing || isSpeaking
+
+    val primaryStatusLabel = when {
+        isListening -> "Listening..."
+        isProcessing -> "Processing..."
+        isSpeaking -> "Speaking..."
+        uiState.sessionState == AssistantSessionState.ERROR -> "Try speaking again"
+        uiState.sessionState == AssistantSessionState.STOPPED -> "Stopped"
+        uiState.assistantStatus == NormalAssistantStatus.ONE_TIME_SETUP_REQUIRED &&
+            uiState.sessionState == AssistantSessionState.IDLE -> "Setup required"
+        uiState.sessionState == AssistantSessionState.IDLE -> "Speech unavailable"
+        else -> "Ready to assist"
+    }
+
+    val instructionLabel = when {
+        isSessionActive -> "Tap to stop"
+        uiState.sessionState == AssistantSessionState.IDLE &&
+            uiState.assistantStatus == NormalAssistantStatus.ONE_TIME_SETUP_REQUIRED ->
+            "Open Settings for offline speech setup"
+        else -> "Tap to start"
+    }
+
     Scaffold(
         containerColor = AssistiveBackground
     ) { paddingValues ->
@@ -151,36 +179,49 @@ fun DashboardScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Accessible App Header + Live Hardware Summary
+                // 1 & 2. Title + Subtitle
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics(mergeDescendants = true) { heading() }
                 ) {
                     Text(
-                        text = "NeuroEdge Assist",
+                        text = "NeuroEdge",
                         color = Color.White,
-                        fontSize = 26.sp,
+                        fontSize = 24.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${uiState.assistantStatus.label} · ${uiState.modeStatus.label}",
+                        text = "Assistive Companion V2",
                         color = AssistiveTealAccent,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 4.dp)
+                        fontWeight = FontWeight.Normal,
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
 
-                // 2. Honest Hardware Status Strip (Camera & Glasses only — zero dev telemetry)
-                AssistiveConnectionSummaryCard(uiState = uiState)
+                // 3. Compact English / हिंदी / मराठी Selector
+                CompactLanguageSelectorRow(
+                    selectedLocale = uiState.selectedLocale,
+                    onSelectLocale = viewModel::setPreferredLanguage
+                )
 
-                // 3. Emergency Confirmation Prompt (when triggered via voice command)
+                // 4. Compact Glasses & Camera Connection Card
+                CompactDeviceConnectionCard(
+                    glassesLabel = if (uiState.isGlassesConnected) "Connected" else "Disconnected",
+                    glassesConnected = uiState.isGlassesConnected,
+                    cameraLabel = uiState.cameraStatusLabel,
+                    cameraConnected = uiState.cameraConnectionState is CameraConnectionState.Connected,
+                    isSampleTestMode = uiState.isSampleTestMode,
+                    onClick = onNavigateToDeviceStatus
+                )
+
+                // Contextual Voice SOS Confirmation (only shown when triggered via voice command)
                 if (uiState.pendingEmergencyConfirmation) {
-                    VoiceEmergencyConfirmationCard(
+                    VoiceEmergencyConfirmationBanner(
                         onConfirmSos = {
                             viewModel.confirmVoiceEmergency()
                             onNavigateToSos(true)
@@ -189,70 +230,163 @@ fun DashboardScreen(
                     )
                 }
 
-                // 4. Primary Control: Large Central AI Assistant Microphone
-                AssistiveMicrophoneCard(
-                    uiState = uiState,
-                    onMicClick = ::requestMicAndStartAssistant,
-                    onSelectLocale = viewModel::setPreferredLanguage,
-                    onToggleConversationMode = viewModel::setConversationMode,
-                    onRunOneTimeSetup = viewModel::runOneTimeOfflineSetup,
-                    onRepeatLast = viewModel::repeatLastResponse,
-                    onStopAudio = viewModel::stopOrCancelAssistant
-                )
+                // 5, 6, 7. Status + Large Circular AI Assistant Mic Button + Short Instruction
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = primaryStatusLabel,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
 
-                // 5. Primary Assistive Destinations (all >= 56dp, large font safe)
-                Text(
-                    text = "ASSISTIVE ACTIONS",
-                    color = AssistiveMutedText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp,
-                    modifier = Modifier.semantics { heading() }
-                )
+                    CircularAssistantMicButton(
+                        isActive = isSessionActive,
+                        isListening = isListening,
+                        isSpeaking = isSpeaking,
+                        isProcessing = isProcessing,
+                        onClick = ::requestMicAndStartAssistant
+                    )
 
-                AssistiveActionTile(
-                    title = "Obstacle Alerts",
-                    subtitle = "Detector pending Stage 4 camera integration",
-                    icon = Icons.Rounded.Sensors,
-                    accentColor = AssistiveTealAccent,
-                    onClick = viewModel::announceObstacleAlertsStatus
-                )
+                    Text(
+                        text = instructionLabel,
+                        color = if (isSessionActive) AssistiveTealAccent else AssistiveMutedText,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
 
-                AssistiveActionTile(
-                    title = "Read Text",
-                    subtitle = "Offline text reading pending OCR integration",
-                    icon = Icons.Rounded.Description,
-                    accentColor = AssistiveTealAccent,
-                    onClick = viewModel::announceReadTextStatus
-                )
+                    // Contextual Repeat / Stop Audio controls only when active or after a response
+                    if (isSpeaking || (!isSessionActive && !uiState.lastResponseText.isNullOrBlank() &&
+                            uiState.sessionState != AssistantSessionState.READY)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isSpeaking) {
+                                OutlinedButton(
+                                    onClick = viewModel::stopSpeakingOnly,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .semantics { contentDescription = "Stop speaking audio" },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Stop,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Stop Audio", color = Color.White, fontSize = 13.sp)
+                                }
+                            } else if (!uiState.lastResponseText.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = viewModel::repeatLastResponse,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .semantics { contentDescription = "Repeat last response" },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Hearing,
+                                        contentDescription = null,
+                                        tint = AssistiveTealAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Repeat", color = Color.White, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
 
-                AssistiveActionTile(
-                    title = "Device Status",
-                    subtitle = "Camera: ${uiState.cameraStatusLabel} · Glasses: ${uiState.glassesStatusLabel}",
-                    icon = Icons.Rounded.Memory,
-                    accentColor = AssistiveWarningAmber,
-                    onClick = onNavigateToDeviceStatus
-                )
+                // 8. Compact 2 x 2 Feature Grid
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CompactGridFeatureCard(
+                            title = "Obstacle alerts",
+                            accessibilityHint = "Obstacle alerts. Announces local obstacle detector status.",
+                            icon = Icons.Outlined.CenterFocusWeak,
+                            modifier = Modifier.weight(1f),
+                            onClick = viewModel::announceObstacleAlertsStatus
+                        )
+                        CompactGridFeatureCard(
+                            title = "Read text",
+                            accessibilityHint = "Read text. Announces offline text reading availability.",
+                            icon = Icons.Rounded.CropFree,
+                            modifier = Modifier.weight(1f),
+                            onClick = viewModel::announceReadTextStatus
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CompactGridFeatureCard(
+                            title = "Device status",
+                            accessibilityHint = "Device status. Opens glasses and camera connection screen.",
+                            icon = Icons.Outlined.MonitorHeart,
+                            modifier = Modifier.weight(1f),
+                            onClick = onNavigateToDeviceStatus
+                        )
+                        CompactGridFeatureCard(
+                            title = "Settings",
+                            accessibilityHint = "Settings. Language, emergency contacts, and audio setup.",
+                            icon = Icons.Outlined.Settings,
+                            modifier = Modifier.weight(1f),
+                            onClick = onNavigateToSettings
+                        )
+                    }
+                }
 
-                AssistiveActionTile(
-                    title = "Emergency SOS",
-                    subtitle = "Alert emergency contacts or call for help",
-                    icon = Icons.Rounded.Warning,
-                    accentColor = AssistiveEmergencyRed,
-                    isEmergencyTile = true,
-                    onClick = { onNavigateToSos(false) }
-                )
+                // 9. Full-width Muted Red Emergency SOS Button
+                Button(
+                    onClick = { onNavigateToSos(false) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Emergency SOS. Opens emergency contacts and alert actions."
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AssistiveEmergencyRed,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhoneInTalk,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Emergency SOS",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
 
-                AssistiveActionTile(
-                    title = "Accessible Settings",
-                    subtitle = "Language, contacts, Bluetooth, camera & advanced",
-                    icon = Icons.Rounded.Settings,
-                    accentColor = AssistiveTealAccent,
-                    onClick = onNavigateToSettings
-                )
-
-                AssistiveFooterCard()
-                Spacer(modifier = Modifier.height(8.dp))
+                // 10. Compact Team NeuroEdge Credits Footer (non-interruptive navigation block)
+                TeamCreditsFooter()
             }
 
             if (sceneState !is SceneDescriptionState.Idle) {
@@ -267,54 +401,50 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun AssistiveConnectionSummaryCard(uiState: DashboardUiState) {
-    val camStateDesc = if (uiState.isSampleTestMode) {
-        "Camera in development sample test mode, glasses ${uiState.glassesStatusLabel}"
-    } else {
-        "Camera ${uiState.cameraStatusLabel}, Bluetooth glasses ${uiState.glassesStatusLabel}"
-    }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, AssistiveCardBorder, RoundedCornerShape(20.dp))
-            .semantics(mergeDescendants = true) {
-                contentDescription = "System connection summary. $camStateDesc"
-            },
-        colors = CardDefaults.cardColors(containerColor = AssistiveCardBg),
-        shape = RoundedCornerShape(20.dp)
+private fun CompactLanguageSelectorRow(
+    selectedLocale: SupportedTtsLocale,
+    onSelectLocale: (SupportedTtsLocale) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (uiState.isSampleTestMode) {
-                Text(
-                    text = "TEST MODE: Sample image source active",
-                    color = AssistiveWarningAmber,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
+        SupportedTtsLocale.entries.forEach { locale ->
+            val selected = selectedLocale == locale
+            val label = when (locale) {
+                SupportedTtsLocale.EN_IN -> "English"
+                SupportedTtsLocale.HI_IN -> "हिंदी"
+                SupportedTtsLocale.MR_IN -> "मराठी"
             }
-            AssistiveStatusLine(
-                label = "Camera",
-                value = uiState.cameraStatusLabel,
-                valueColor = if (uiState.cameraConnectionState is CameraConnectionState.Connected) {
-                    AssistiveTealAccent
-                } else {
-                    AssistiveWarningAmber
-                }
-            )
-            AssistiveStatusLine(
-                label = "Glasses Audio",
-                value = uiState.glassesStatusLabel,
-                valueColor = if (uiState.isGlassesConnected) AssistiveTealAccent else AssistiveWarningAmber
-            )
-            if (uiState.modeStatus == NormalAssistantStatus.ONLINE_MODE && !uiState.isSarvamSttConfigured) {
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
+                    .padding(horizontal = 4.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(if (selected) AssistiveSecondaryBg else Color.Transparent)
+                    .then(
+                        if (selected) {
+                            Modifier.border(0.75.dp, Color(0xFF3A3D4E), RoundedCornerShape(22.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable { onSelectLocale(locale) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Language ${locale.displayName}"
+                        stateDescription = if (selected) "Selected" else "Not selected"
+                    },
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = "Online speech key not configured — local speech active",
-                    color = AssistiveWarningAmber,
-                    fontSize = 12.sp
+                    text = label,
+                    color = if (selected) Color.White else Color(0xFFD5D9E4),
+                    fontSize = 14.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1
                 )
             }
         }
@@ -322,59 +452,273 @@ private fun AssistiveConnectionSummaryCard(uiState: DashboardUiState) {
 }
 
 @Composable
-private fun AssistiveStatusLine(label: String, value: String, valueColor: Color) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+private fun CompactDeviceConnectionCard(
+    glassesLabel: String,
+    glassesConnected: Boolean,
+    cameraLabel: String,
+    cameraConnected: Boolean,
+    isSampleTestMode: Boolean,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, AssistiveCardBorder, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "Hardware status. Glasses $glassesLabel. Camera $cameraLabel. Tap for details."
+            },
+        colors = CardDefaults.cardColors(containerColor = AssistiveCardBg),
+        shape = RoundedCornerShape(16.dp)
     ) {
-        Text(text = label, color = AssistiveMutedText, fontSize = 14.sp)
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (isSampleTestMode) {
+                Text(
+                    text = "TEST SAMPLE MODE",
+                    color = AssistiveWarningAmber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassesGlyphIcon(
+                    tint = AssistiveTealAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Glasses",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = glassesLabel,
+                    color = if (glassesConnected) AssistiveTealAccent else Color(0xFFD5D9E4),
+                    fontSize = 14.sp,
+                    fontWeight = if (glassesConnected) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PhotoCamera,
+                    contentDescription = null,
+                    tint = AssistiveTealAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Camera",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = cameraLabel,
+                    color = if (cameraConnected) AssistiveTealAccent else Color(0xFFD5D9E4),
+                    fontSize = 14.sp,
+                    fontWeight = if (cameraConnected) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassesGlyphIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+        val radius = size.height * 0.24f
+        val cy = size.height * 0.56f
+        val leftCx = size.width * 0.25f
+        val rightCx = size.width * 0.75f
+        drawCircle(color = tint, radius = radius, center = Offset(leftCx, cy), style = stroke)
+        drawCircle(color = tint, radius = radius, center = Offset(rightCx, cy), style = stroke)
+        drawLine(
+            color = tint,
+            start = Offset(leftCx + radius, cy),
+            end = Offset(rightCx - radius, cy),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(leftCx - radius * 0.8f, cy - radius * 0.6f),
+            end = Offset(size.width * 0.14f, size.height * 0.24f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(rightCx + radius * 0.8f, cy - radius * 0.6f),
+            end = Offset(size.width * 0.86f, size.height * 0.24f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
         )
     }
 }
 
 @Composable
-private fun VoiceEmergencyConfirmationCard(
+private fun CircularAssistantMicButton(
+    isActive: Boolean,
+    isListening: Boolean,
+    isSpeaking: Boolean,
+    isProcessing: Boolean,
+    onClick: () -> Unit
+) {
+    val label = when {
+        isListening -> "Stop"
+        isSpeaking -> "Stop Audio"
+        isProcessing -> "Cancel"
+        else -> "AI Assistant"
+    }
+    val icon = if (isActive) Icons.Rounded.Stop else Icons.Outlined.Mic
+    val a11yState = when {
+        isListening -> "Listening"
+        isProcessing -> "Processing"
+        isSpeaking -> "Speaking"
+        else -> "Ready"
+    }
+
+    Surface(
+        modifier = Modifier
+            .size(124.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .semantics {
+                role = Role.Button
+                contentDescription = if (isActive) {
+                    "AI Assistant microphone active. Double tap to stop."
+                } else {
+                    "AI Assistant microphone. Double tap to start listening."
+                }
+                stateDescription = a11yState
+            },
+        shape = CircleShape,
+        color = AssistiveTealAccent,
+        contentColor = AssistiveOnTealText
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = AssistiveOnTealText,
+                modifier = Modifier.size(30.dp)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = label,
+                color = AssistiveOnTealText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactGridFeatureCard(
+    title: String,
+    accessibilityHint: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = modifier
+            .defaultMinSize(minHeight = 82.dp)
+            .border(1.dp, AssistiveCardBorder, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = accessibilityHint
+            },
+        colors = CardDefaults.cardColors(containerColor = AssistiveCardBg),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = AssistiveTealAccent,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceEmergencyConfirmationBanner(
     onConfirmSos: () -> Unit,
     onCancelSos: () -> Unit
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(2.dp, AssistiveEmergencyRed, RoundedCornerShape(20.dp))
+            .border(1.dp, AssistiveEmergencyRed, RoundedCornerShape(14.dp))
             .semantics { liveRegion = LiveRegionMode.Assertive },
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF281214)),
-        shape = RoundedCornerShape(20.dp)
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF281216)),
+        shape = RoundedCornerShape(14.dp)
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Confirm Emergency SOS",
+                text = "Confirm Emergency SOS?",
                 color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.semantics { heading() }
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
             )
-            Text(
-                text = "Voice command heard emergency help. Confirm to open Emergency SOS and alert your contacts.",
-                color = Color(0xFFFFCDD2),
-                fontSize = 14.sp
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Button(
                     onClick = onConfirmSos,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 56.dp)
-                        .semantics { contentDescription = "Confirm and open Emergency SOS" },
+                        .defaultMinSize(minHeight = 48.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AssistiveEmergencyRed,
                         contentColor = Color.White
@@ -386,10 +730,9 @@ private fun VoiceEmergencyConfirmationCard(
                     onClick = onCancelSos,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 56.dp)
-                        .semantics { contentDescription = "Cancel emergency request" }
+                        .defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text("Cancel", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Cancel", color = Color.White)
                 }
             }
         }
@@ -397,329 +740,47 @@ private fun VoiceEmergencyConfirmationCard(
 }
 
 @Composable
-private fun AssistiveMicrophoneCard(
-    uiState: DashboardUiState,
-    onMicClick: () -> Unit,
-    onSelectLocale: (SupportedTtsLocale) -> Unit,
-    onToggleConversationMode: (Boolean) -> Unit,
-    onRunOneTimeSetup: () -> Unit,
-    onRepeatLast: () -> Unit,
-    onStopAudio: () -> Unit
-) {
-    val isListening = uiState.sessionState == AssistantSessionState.LISTENING
-    val isBusy = uiState.sessionState == AssistantSessionState.PROCESSING ||
-        uiState.sessionState == AssistantSessionState.SPEAKING
-
-    val micButtonLabel = when (uiState.sessionState) {
-        AssistantSessionState.LISTENING -> "Listening... Tap to Stop"
-        AssistantSessionState.PROCESSING -> "Processing... Tap to Cancel"
-        AssistantSessionState.SPEAKING -> "Speaking... Tap to Stop"
-        else -> "Activate AI Assistant Microphone"
-    }
-
-    Card(
+private fun TeamCreditsFooter() {
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, AssistiveCardBorder, RoundedCornerShape(24.dp)),
-        colors = CardDefaults.cardColors(containerColor = AssistiveCardBg),
-        shape = RoundedCornerShape(24.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = "Voice Assistant",
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.semantics { heading() }
-            )
-
-            // Huge primary touch target for blind & low-vision users
-            Button(
-                onClick = onMicClick,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 84.dp)
-                    .semantics {
-                        contentDescription = micButtonLabel
-                        stateDescription = uiState.sessionState.label
-                    },
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isListening || isBusy) AssistiveEmergencyRed else AssistiveTealAccent,
-                    contentColor = if (isListening || isBusy) Color.White else AssistiveOnTealText
-                )
-            ) {
-                Icon(
-                    imageVector = if (isListening || isBusy) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                    contentDescription = null,
-                    modifier = Modifier.size(30.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = micButtonLabel,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            // Spoken feedback / status display
-            Text(
-                text = uiState.sessionStatusText,
-                color = AssistiveMutedText,
-                fontSize = 14.sp,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-            )
-
-            uiState.lastTranscript?.let { spoken ->
-                Text(
-                    text = "Heard: \"$spoken\"",
-                    color = AssistiveTealAccent,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            // Accessible language buttons (>= 48dp touch height)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SupportedTtsLocale.entries.forEach { locale ->
-                    val selected = uiState.selectedLocale == locale
-                    Button(
-                        onClick = { onSelectLocale(locale) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .semantics {
-                                contentDescription = "Select language ${locale.displayName}"
-                                stateDescription = if (selected) "Selected" else "Not selected"
-                            },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selected) AssistiveTealAccent else AssistiveSecondaryBg,
-                            contentColor = if (selected) AssistiveOnTealText else Color.White
-                        )
-                    ) {
-                        Text(
-                            text = when (locale) {
-                                SupportedTtsLocale.EN_IN -> "English"
-                                SupportedTtsLocale.HI_IN -> "हिन्दी"
-                                SupportedTtsLocale.MR_IN -> "मराठी"
-                            },
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clickable(role = Role.Switch) {
-                        onToggleConversationMode(!uiState.conversationMode)
-                    }
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "Follow-up conversation mode"
-                        stateDescription = if (uiState.conversationMode) "Enabled" else "Disabled"
-                    },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Follow-up conversation mode",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = uiState.conversationMode,
-                    onCheckedChange = null,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = AssistiveOnTealText,
-                        checkedTrackColor = AssistiveTealAccent,
-                        uncheckedThumbColor = AssistiveMutedText,
-                        uncheckedTrackColor = AssistiveSecondaryBg
-                    )
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = onRepeatLast,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics { contentDescription = "Repeat last assistant response" }
-                ) {
-                    Icon(Icons.Rounded.Hearing, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Repeat", color = Color.White, fontSize = 13.sp)
-                }
-                OutlinedButton(
-                    onClick = onStopAudio,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics { contentDescription = "Stop speaking and microphone" }
-                ) {
-                    Icon(Icons.Rounded.Stop, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Stop Audio", color = Color.White, fontSize = 13.sp)
-                }
-            }
-
-            if (uiState.isDownloadingOfflineModel) {
-                LinearProgressIndicator(
-                    progress = { uiState.offlineDownloadProgress },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = AssistiveTealAccent,
-                    trackColor = AssistiveSecondaryBg
-                )
-                Text(
-                    text = "Downloading offline speech model...",
-                    color = AssistiveTealAccent,
-                    fontSize = 12.sp
-                )
-            } else if (uiState.needsOneTimeOfflineSetup) {
-                Button(
-                    onClick = onRunOneTimeSetup,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .semantics { contentDescription = "One-time offline speech model setup" },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AssistiveSecondaryBg,
-                        contentColor = Color.White
-                    )
-                ) {
-                    Text("One-time Offline Setup (31 MB)", fontWeight = FontWeight.SemiBold)
-                }
-                uiState.offlineSetupError?.let { err ->
-                    Text(text = err, color = AssistiveEmergencyRed, fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AssistiveActionTile(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accentColor: Color,
-    isEmergencyTile: Boolean = false,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 68.dp)
-            .border(
-                width = if (isEmergencyTile) 1.5.dp else 1.dp,
-                color = if (isEmergencyTile) AssistiveEmergencyRed else AssistiveCardBorder,
-                shape = RoundedCornerShape(18.dp)
-            )
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .padding(top = 4.dp, bottom = 2.dp)
             .semantics(mergeDescendants = true) {
-                role = Role.Button
-                contentDescription = "$title. $subtitle"
+                contentDescription = "Developed by Team NeuroEdge: Samarth Kale, Shrushti Shinde, Shrikant Kudale."
             },
-        colors = CardDefaults.cardColors(
-            containerColor = if (isEmergencyTile) Color(0xFF211214) else AssistiveCardBg
-        ),
-        shape = RoundedCornerShape(18.dp)
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accentColor.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = subtitle,
-                    color = AssistiveMutedText,
-                    fontSize = 13.sp
-                )
-            }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = AssistiveMutedText,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AssistiveFooterCard() {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, AssistiveCardBorder, RoundedCornerShape(20.dp))
-            .semantics(mergeDescendants = true) {},
-        colors = CardDefaults.cardColors(containerColor = AssistiveCardBg),
-        shape = RoundedCornerShape(20.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "NeuroEdge V2 — Offline-First Assistive Companion",
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            HorizontalDivider(color = AssistiveCardBorder, thickness = 0.5.dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Favorite,
-                    contentDescription = null,
-                    tint = AssistiveTealAccent,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Designed for accessible independent navigation.",
-                    color = AssistiveMutedText,
-                    fontSize = 12.sp
-                )
-            }
-        }
+        HorizontalDivider(
+            color = AssistiveCardBorder,
+            thickness = 0.6.dp,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        Text(
+            text = "Developed by Team NeuroEdge",
+            color = AssistiveTealAccent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "Samarth Kale",
+            color = Color.White,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "Shrushti Shinde",
+            color = Color.White,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "Shrikant Kudale",
+            color = Color.White,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -753,7 +814,7 @@ fun SceneDescriptionOverlay(
             ) {
                 when (sceneState) {
                     is SceneDescriptionState.Listening -> {
-                        Icon(Icons.Rounded.Mic, contentDescription = null, tint = AssistiveTealAccent, modifier = Modifier.size(48.dp))
+                        Icon(Icons.Outlined.Mic, contentDescription = null, tint = AssistiveTealAccent, modifier = Modifier.size(48.dp))
                         Spacer(modifier = Modifier.height(12.dp))
                         Text("Listening...", color = Color.White, fontWeight = FontWeight.Medium)
                         Spacer(modifier = Modifier.height(14.dp))

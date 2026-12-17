@@ -141,9 +141,24 @@ class DefaultSpeechRecognitionManager(
         return decision
     }
 
+    override fun isSpeechProviderReady(locale: SupportedTtsLocale): Boolean {
+        val isOnline = refreshConnectivity()
+        val hasSarvamKey = sarvamApiKeyProvider().isNotBlank() && sarvamApi != null
+        val canTryOnlineSarvam = isOnline &&
+            hasSarvamKey &&
+            _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
+        val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
+            whisperEngine.loadedVariant.value != null
+        val canTryNativeEnOffline = locale == SupportedTtsLocale.EN_IN &&
+            nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
+            _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
+        return canTryOnlineSarvam || hasWhisperModel || canTryNativeEnOffline
+    }
+
     override suspend fun recognizeSingleUtterance(
         locale: SupportedTtsLocale,
-        outputWavFile: File
+        outputWavFile: File,
+        onCaptureStarted: () -> Unit
     ): Result<HybridSpeechResult> = withContext(Dispatchers.IO) {
         val recorder = localPcmRecorder
             ?: return@withContext Result.failure(IllegalStateException("Local PCM recorder is unavailable."))
@@ -159,6 +174,13 @@ class DefaultSpeechRecognitionManager(
         val canTryNativeEnOffline = locale == SupportedTtsLocale.EN_IN &&
             nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
+
+        runCatching {
+            Log.d(
+                TAG,
+                "recognizeSingleUtterance locale=${locale.tag} online=$isOnline sarvam=$canTryOnlineSarvam nativeEn=$canTryNativeEnOffline whisper=$hasWhisperModel"
+            )
+        }
 
         if (!canTryOnlineSarvam && !hasWhisperModel && !canTryNativeEnOffline) {
             return@withContext Result.failure(
@@ -177,7 +199,7 @@ class DefaultSpeechRecognitionManager(
                 )
             }
             val nativeResult = try {
-                nativeEnglishRecognizer.recognizeOnceEnIn()
+                nativeEnglishRecognizer.recognizeOnceEnIn(onReadyForSpeech = onCaptureStarted)
             } finally {
                 releaseNativeStt()
             }
@@ -213,6 +235,7 @@ class DefaultSpeechRecognitionManager(
             )
         }
 
+        onCaptureStarted()
         val recordingRes = try {
             recorder.recordUtteranceAutoStop(outputWavFile)
         } finally {
