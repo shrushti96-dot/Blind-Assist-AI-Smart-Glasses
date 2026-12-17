@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -99,10 +103,13 @@ fun DeviceStatusContent(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.semantics { contentDescription = "Navigate back from device status" }
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = null,
                             tint = Color.White
                         )
                     }
@@ -137,6 +144,15 @@ fun DeviceStatusContent(
                 }
             }
 
+            StatusInfoCard(
+                title = "Glasses Audio",
+                status = uiState.glassesStatusLabel,
+                detail = if (uiState.isGlassesConnected) {
+                    "Bluetooth audio connected to ${uiState.glassesStatusLabel}."
+                } else {
+                    "ZOSMIC Bluetooth audio disconnected. Phone speaker fallback ready."
+                }
+            )
             StatusInfoCard(
                 title = "Camera",
                 status = uiState.cameraStatusLabel,
@@ -194,9 +210,10 @@ fun DeviceStatusContent(
                         Switch(
                             checked = uiState.isSampleTestMode,
                             onCheckedChange = onToggleSampleMode,
+                            modifier = Modifier.semantics { contentDescription = "Sample image test mode toggle" },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = Color(0xFFFFB74D),
+                                checkedThumbColor = Color(0xFF142822),
+                                checkedTrackColor = Color(0xFF80B8A8),
                                 uncheckedThumbColor = Color(0xFF7E8494),
                                 uncheckedTrackColor = Color(0xFF2C2C3C)
                             )
@@ -209,14 +226,23 @@ fun DeviceStatusContent(
                     ) {
                         Button(
                             onClick = onConnectCamera,
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A00E0))
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Connect camera source" },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF80B8A8),
+                                contentColor = Color(0xFF142822)
+                            )
                         ) {
-                            Text("Connect")
+                            Text("Connect", fontWeight = FontWeight.SemiBold)
                         }
                         OutlinedButton(
                             onClick = onDisconnectCamera,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Disconnect camera source" }
                         ) {
                             Text("Disconnect", color = Color.White)
                         }
@@ -224,7 +250,10 @@ fun DeviceStatusContent(
 
                     OutlinedButton(
                         onClick = onNavigateToSpeechDiagnostics,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Open speech and audio developer diagnostics" }
                     ) {
                         Text("Open Speech & Audio Diagnostics", color = Color.White)
                     }
@@ -243,7 +272,8 @@ private fun StatusInfoCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color(0xFF2C2C3C), RoundedCornerShape(20.dp)),
+            .border(1.dp, Color(0xFF2C2C3C), RoundedCornerShape(20.dp))
+            .semantics(mergeDescendants = true) { heading() },
         colors = CardDefaults.cardColors(containerColor = Color(0xFF13131D)),
         shape = RoundedCornerShape(20.dp)
     ) {

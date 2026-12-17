@@ -9,10 +9,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -77,8 +81,11 @@ fun FamilyListScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.semantics { contentDescription = "Navigate back from family and emergency contacts" }
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = Color.White)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B0B0F))
@@ -87,17 +94,12 @@ fun FamilyListScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onAddFamilyMember,
-                containerColor = Color.Transparent,
-                contentColor = Color.White,
+                containerColor = Color(0xFF80B8A8),
+                contentColor = Color(0xFF142822),
                 shape = CircleShape,
-                modifier = Modifier
-                    .background(
-                        Brush.linearGradient(listOf(Color(0xFF8E2DE2), Color(0xFF4A00E0))),
-                        shape = CircleShape
-                    ),
-                elevation = FloatingActionButtonDefaults.elevation(0.dp) // Avoid square shadow below gradient
+                modifier = Modifier.semantics { contentDescription = "Add family member or emergency contact" }
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Family Member")
+                Icon(Icons.Default.Add, contentDescription = null)
             }
         }
     ) { paddingValues ->
@@ -152,7 +154,12 @@ fun FamilyMemberCard(member: FamilyMember, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .defaultMinSize(minHeight = 64.dp)
+            .clickable(role = Role.Button) { onClick() }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "${member.name}, ${member.relationship}${if (member.emergencyPriority) ", Emergency priority contact" else ""}"
+            }
             .border(
                 width = 1.dp,
                 brush = Brush.linearGradient(
@@ -174,12 +181,12 @@ fun FamilyMemberCard(member: FamilyMember, onClick: () -> Unit) {
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF201D2D)),
+                    .background(Color(0xFF142822)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = member.name.firstOrNull()?.toString()?.uppercase() ?: "",
-                    color = Color(0xFFB39DDB),
+                    color = Color(0xFF80B8A8),
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )

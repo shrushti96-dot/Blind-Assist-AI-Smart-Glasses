@@ -2,6 +2,15 @@ package com.example.blindassistcompanion.presentation.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.blindassistcompanion.BuildConfig
+import com.example.blindassistcompanion.domain.assistant.AssistantSessionState
+import com.example.blindassistcompanion.domain.assistant.AssistantSessionStateMachine
+import com.example.blindassistcompanion.domain.audio.AudioArbitrator
+import com.example.blindassistcompanion.domain.audio.AudioPriority
+import com.example.blindassistcompanion.domain.audio.HapticCue
+import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
+import com.example.blindassistcompanion.domain.hardware.GlassesButtonEvent
+import com.example.blindassistcompanion.domain.hardware.GlassesConnectionState
 import com.example.blindassistcompanion.domain.model.CameraConnectionState
 import com.example.blindassistcompanion.domain.model.CameraSourceType
 import com.example.blindassistcompanion.domain.repository.CameraRepository
@@ -15,9 +24,9 @@ import com.example.blindassistcompanion.domain.speech.NormalAssistantStatus
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
+import com.example.blindassistcompanion.domain.speech.WhisperModelState
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,7 +52,15 @@ data class DashboardUiState(
     val isDownloadingOfflineModel: Boolean = false,
     val offlineDownloadProgress: Float = 0f,
     val offlineSetupError: String? = null,
-    val isSarvamSttConfigured: Boolean = false
+    val isSarvamSttConfigured: Boolean = false,
+    val glassesStatusLabel: String = "Disconnected",
+    val isGlassesConnected: Boolean = false,
+    val sessionState: AssistantSessionState = AssistantSessionState.READY,
+    val sessionStatusText: String = "Assistant ready",
+    val lastTranscript: String? = null,
+    val lastResponseText: String? = null,
+    val conversationMode: Boolean = false,
+    val pendingEmergencyConfirmation: Boolean = false
 ) {
     companion object {
         fun from(
@@ -60,7 +77,15 @@ data class DashboardUiState(
             isDownloadingModel: Boolean = false,
             downloadProgress: Float = 0f,
             offlineSetupError: String? = null,
-            isSarvamConfigured: Boolean = false
+            isSarvamConfigured: Boolean = false,
+            glassesState: GlassesConnectionState = GlassesConnectionState.DISCONNECTED,
+            glassesDeviceName: String? = null,
+            sessionState: AssistantSessionState = AssistantSessionState.READY,
+            sessionStatusText: String = "Assistant ready",
+            lastTranscript: String? = null,
+            lastResponseText: String? = null,
+            conversationMode: Boolean = false,
+            pendingEmergencyConfirmation: Boolean = false
         ): DashboardUiState {
             val cameraLabel = when (connectionState) {
                 is CameraConnectionState.Disconnected -> "Disconnected"
@@ -80,17 +105,22 @@ data class DashboardUiState(
             }
 
             val needsSetup = !isOfflineModelVerified
-            val assistantStatus = when (sceneState) {
-                is SceneDescriptionState.Listening -> NormalAssistantStatus.LISTENING
-                is SceneDescriptionState.AnalyzingScene,
-                is SceneDescriptionState.FetchingImage,
-                is SceneDescriptionState.ConnectingToCamera,
-                is SceneDescriptionState.Speaking -> NormalAssistantStatus.PROCESSING
-                else -> {
-                    if (isOfflineModelVerified || (isOnline && isSarvamConfigured)) {
-                        NormalAssistantStatus.ASSISTANT_READY
-                    } else {
-                        NormalAssistantStatus.ONE_TIME_SETUP_REQUIRED
+            val assistantStatus = when (sessionState) {
+                AssistantSessionState.LISTENING -> NormalAssistantStatus.LISTENING
+                AssistantSessionState.PROCESSING,
+                AssistantSessionState.SPEAKING -> NormalAssistantStatus.PROCESSING
+                else -> when (sceneState) {
+                    is SceneDescriptionState.Listening -> NormalAssistantStatus.LISTENING
+                    is SceneDescriptionState.AnalyzingScene,
+                    is SceneDescriptionState.FetchingImage,
+                    is SceneDescriptionState.ConnectingToCamera,
+                    is SceneDescriptionState.Speaking -> NormalAssistantStatus.PROCESSING
+                    else -> {
+                        if (isOfflineModelVerified || (isOnline && isSarvamConfigured)) {
+                            NormalAssistantStatus.ASSISTANT_READY
+                        } else {
+                            NormalAssistantStatus.ONE_TIME_SETUP_REQUIRED
+                        }
                     }
                 }
             }
@@ -98,6 +128,11 @@ data class DashboardUiState(
                 NormalAssistantStatus.ONLINE_MODE
             } else {
                 NormalAssistantStatus.OFFLINE_MODE
+            }
+            val glassesLabel = if (glassesState == GlassesConnectionState.CONNECTED) {
+                "Connected${glassesDeviceName?.let { " ($it)" } ?: ""}"
+            } else {
+                "Disconnected"
             }
 
             return DashboardUiState(
@@ -116,7 +151,15 @@ data class DashboardUiState(
                 isDownloadingOfflineModel = isDownloadingModel,
                 offlineDownloadProgress = downloadProgress,
                 offlineSetupError = offlineSetupError,
-                isSarvamSttConfigured = isSarvamConfigured
+                isSarvamSttConfigured = isSarvamConfigured,
+                glassesStatusLabel = glassesLabel,
+                isGlassesConnected = glassesState == GlassesConnectionState.CONNECTED,
+                sessionState = sessionState,
+                sessionStatusText = sessionStatusText,
+                lastTranscript = lastTranscript,
+                lastResponseText = lastResponseText,
+                conversationMode = conversationMode,
+                pendingEmergencyConfirmation = pendingEmergencyConfirmation
             )
         }
     }
@@ -130,13 +173,25 @@ class DashboardViewModel @Inject constructor(
     private val aiAssistantUseCase: AiAssistantUseCase,
     private val ttsPreferencesRepository: TtsPreferencesRepository,
     private val whisperModelManager: WhisperModelManager,
-    private val speechRecognitionManager: SpeechRecognitionManager
+    private val speechRecognitionManager: SpeechRecognitionManager,
+    private val assistantSessionStateMachine: AssistantSessionStateMachine,
+    private val bluetoothControlHandler: BluetoothControlHandler,
+    private val audioArbitrator: AudioArbitrator
 ) : ViewModel() {
 
     private val _sceneState = MutableStateFlow<SceneDescriptionState>(SceneDescriptionState.Idle)
     val sceneState = _sceneState.asStateFlow()
 
-    private var activeAssistantJob: Job? = null
+    init {
+        viewModelScope.launch {
+            bluetoothControlHandler.buttonEvents.collect { evt ->
+                when (evt) {
+                    GlassesButtonEvent.MediaPlayPauseToggle -> askAiAssistant()
+                    GlassesButtonEvent.MediaStop -> stopOrCancelAssistant()
+                }
+            }
+        }
+    }
 
     private val cameraSnapshotFlow = combine(
         cameraRepository.connectionState,
@@ -148,19 +203,37 @@ class DashboardViewModel @Inject constructor(
         CameraSnapshot(connectionState, sourceType, isSampleMode, fps, latencyMs)
     }
 
-    private val assistantSnapshotFlow = combine(
+    private val assistantConfigFlow = combine(
         _sceneState,
         ttsPreferencesRepository.preferences,
         whisperModelManager.modelState,
         speechRecognitionManager.isInternetConnected
     ) { scene, prefs, modelState, isOnline ->
-        AssistantSnapshot(scene, prefs.preferredLocale, modelState, isOnline)
+        AssistantConfigSnapshot(scene, prefs.preferredLocale, modelState, isOnline)
+    }
+
+    private val sessionFlow = combine(
+        combine(
+            assistantSessionStateMachine.state,
+            assistantSessionStateMachine.statusText,
+            assistantSessionStateMachine.lastTranscript,
+            assistantSessionStateMachine.lastResponseText
+        ) { state, text, transcript, reply ->
+            SessionCoreSnapshot(state, text, transcript, reply)
+        },
+        assistantSessionStateMachine.conversationMode,
+        assistantSessionStateMachine.pendingEmergencyConfirmation,
+        bluetoothControlHandler.glassesState,
+        bluetoothControlHandler.glassesDeviceName
+    ) { core, convMode, pendingEmergency, glassesState, glassesName ->
+        SessionHardwareSnapshot(core, convMode, pendingEmergency, glassesState, glassesName)
     }
 
     val uiState: StateFlow<DashboardUiState> = combine(
         cameraSnapshotFlow,
-        assistantSnapshotFlow
-    ) { cam, asst ->
+        assistantConfigFlow,
+        sessionFlow
+    ) { cam, asst, sess ->
         val modelReady = WhisperModelVariant.TINY_Q5_1 in asst.modelState.installedVariants
         val isDownloading = asst.modelState.lifecycleState == WhisperModelLifecycleState.DOWNLOADING
         val progress = if (asst.modelState.totalBytes > 0L) {
@@ -184,7 +257,15 @@ class DashboardViewModel @Inject constructor(
             isDownloadingModel = isDownloading,
             downloadProgress = progress,
             offlineSetupError = setupErr,
-            isSarvamConfigured = com.example.blindassistcompanion.BuildConfig.SARVAM_API_KEY.isNotBlank()
+            isSarvamConfigured = BuildConfig.SARVAM_API_KEY.isNotBlank(),
+            glassesState = sess.glassesState,
+            glassesDeviceName = sess.glassesName,
+            sessionState = sess.core.state,
+            sessionStatusText = sess.core.statusText,
+            lastTranscript = sess.core.lastTranscript,
+            lastResponseText = sess.core.lastResponseText,
+            conversationMode = sess.conversationMode,
+            pendingEmergencyConfirmation = sess.pendingEmergencyConfirmation
         )
     }.stateIn(
         scope = viewModelScope,
@@ -199,17 +280,28 @@ class DashboardViewModel @Inject constructor(
             selectedLocale = ttsPreferencesRepository.preferences.value.preferredLocale,
             isOnline = speechRecognitionManager.refreshConnectivity(),
             isOfflineModelVerified = whisperModelManager.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1),
-            isSarvamConfigured = com.example.blindassistcompanion.BuildConfig.SARVAM_API_KEY.isNotBlank()
+            isSarvamConfigured = BuildConfig.SARVAM_API_KEY.isNotBlank()
         )
     )
 
     fun refreshConnectivityAndModels() {
         speechRecognitionManager.refreshConnectivity()
         whisperModelManager.refreshInstalledModels()
+        bluetoothControlHandler.refreshConnectedAudioDevices()
     }
 
     fun setPreferredLanguage(locale: SupportedTtsLocale) {
         ttsPreferencesRepository.setPreferredLocale(locale)
+        val confirm = when (locale) {
+            SupportedTtsLocale.EN_IN -> "Language set to English."
+            SupportedTtsLocale.HI_IN -> "भाषा हिन्दी चुनी गई।"
+            SupportedTtsLocale.MR_IN -> "भाषा मराठी निवडली आहे."
+        }
+        audioArbitrator.announce(AudioPriority.GENERAL_FEEDBACK, confirm, locale, HapticCue.NONE)
+    }
+
+    fun setConversationMode(enabled: Boolean) {
+        assistantSessionStateMachine.setConversationMode(enabled)
     }
 
     fun runOneTimeOfflineSetup() {
@@ -221,6 +313,26 @@ class DashboardViewModel @Inject constructor(
         viewModelScope.launch {
             whisperModelManager.downloadSelectedModel()
         }
+    }
+
+    fun announceObstacleAlertsStatus() {
+        assistantSessionStateMachine.announceObstacleAlertsAvailability()
+    }
+
+    fun announceReadTextStatus() {
+        assistantSessionStateMachine.announceReadTextAvailability()
+    }
+
+    fun repeatLastResponse() {
+        audioArbitrator.repeatLastResponse(ttsPreferencesRepository.preferences.value.preferredLocale)
+    }
+
+    fun dismissEmergencyConfirmation() {
+        assistantSessionStateMachine.dismissEmergencyConfirmation()
+    }
+
+    fun confirmVoiceEmergency() {
+        assistantSessionStateMachine.dismissEmergencyConfirmation()
     }
 
     fun setSampleTestMode(enabled: Boolean) {
@@ -261,25 +373,13 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    fun askAiAssistant() {
-        if (_sceneState.value !is SceneDescriptionState.Idle &&
-            _sceneState.value !is SceneDescriptionState.Success &&
-            _sceneState.value !is SceneDescriptionState.Error
-        ) {
-            return
-        }
-        speechRecognitionManager.refreshConnectivity()
-        activeAssistantJob = viewModelScope.launch {
-            aiAssistantUseCase().collect { state ->
-                _sceneState.value = state
-            }
-        }
+    fun askAiAssistant(onNavigateToDeviceStatus: () -> Unit = {}) {
+        assistantSessionStateMachine.startOrToggleSession(onNavigateToDeviceStatus)
     }
 
     fun stopOrCancelAssistant() {
+        assistantSessionStateMachine.stopSession()
         aiAssistantUseCase.cancelActiveInteraction()
-        activeAssistantJob?.cancel()
-        activeAssistantJob = null
         _sceneState.value = SceneDescriptionState.Idle
     }
 
@@ -295,10 +395,25 @@ class DashboardViewModel @Inject constructor(
         val latencyMs: Long?
     )
 
-    private data class AssistantSnapshot(
+    private data class AssistantConfigSnapshot(
         val sceneState: SceneDescriptionState,
         val locale: SupportedTtsLocale,
-        val modelState: com.example.blindassistcompanion.domain.speech.WhisperModelState,
+        val modelState: WhisperModelState,
         val isOnline: Boolean
+    )
+
+    private data class SessionCoreSnapshot(
+        val state: AssistantSessionState,
+        val statusText: String,
+        val lastTranscript: String?,
+        val lastResponseText: String?
+    )
+
+    private data class SessionHardwareSnapshot(
+        val core: SessionCoreSnapshot,
+        val conversationMode: Boolean,
+        val pendingEmergencyConfirmation: Boolean,
+        val glassesState: GlassesConnectionState,
+        val glassesName: String?
     )
 }

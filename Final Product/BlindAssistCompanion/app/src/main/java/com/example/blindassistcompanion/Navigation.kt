@@ -44,6 +44,9 @@ fun MainNavigation() {
         entry<Settings> {
             SettingsScreen(
                 viewModel = hiltViewModel(),
+                audioSettingsViewModel = hiltViewModel(),
+                onOpenEmergencyContacts = { backStack.add(Faces) },
+                onOpenDeviceStatus = { backStack.add(DeviceStatus) },
                 onOpenDeveloperDiagnostics = { backStack.add(SpeechDiagnostics) },
                 onNavigateBack = { backStack.removeLastOrNull() }
             )
@@ -68,13 +71,14 @@ fun MainNavigation() {
                 viewModel = viewModel,
                 autoTrigger = arg.autoTrigger,
                 onNavigateBack = { backStack.removeLastOrNull() },
-                onSceneDescribe = { 
+                onAddEmergencyContact = { backStack.add(AddFamily) },
+                onSceneDescribe = {
                     dashboardViewModel.describeSurroundings()
-                    backStack.removeLastOrNull() 
+                    backStack.removeLastOrNull()
                 },
-                onAiAssistant = { 
+                onAiAssistant = {
                     dashboardViewModel.askAiAssistant()
-                    backStack.removeLastOrNull() 
+                    backStack.removeLastOrNull()
                 }
             )
         }

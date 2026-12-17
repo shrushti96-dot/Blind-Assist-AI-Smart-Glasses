@@ -1,6 +1,7 @@
 package com.example.blindassistcompanion.presentation.settings
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -36,33 +39,66 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import com.example.blindassistcompanion.domain.audio.AudioArbitrator
+import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
+import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
 import com.example.blindassistcompanion.presentation.speech.SpeechDiagnosticsViewModel
+import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Locale
+import javax.inject.Inject
 
 private val SettingsAccentTeal = Color(0xFF80B8A8)
 private val SettingsTextOnAccent = Color(0xFF142822)
+
+@HiltViewModel
+class AssistiveAudioSettingsViewModel @Inject constructor(
+    private val audioArbitrator: AudioArbitrator,
+    private val bluetoothControlHandler: BluetoothControlHandler
+) : ViewModel() {
+    val isBluetoothConnected = audioArbitrator.isBluetoothAudioConnected
+    val bluetoothDeviceName = audioArbitrator.bluetoothDeviceName
+    val speakerFallbackEnabled = audioArbitrator.speakerFallbackEnabled
+    val buttonNote = bluetoothControlHandler.buttonCapabilityNote
+
+    fun setSpeakerFallback(enabled: Boolean) {
+        audioArbitrator.setSpeakerFallbackEnabled(enabled)
+    }
+
+    fun refreshAudioDevices() {
+        bluetoothControlHandler.refreshConnectedAudioDevices()
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: SpeechDiagnosticsViewModel = hiltViewModel(),
+    audioSettingsViewModel: AssistiveAudioSettingsViewModel = hiltViewModel(),
+    onOpenEmergencyContacts: () -> Unit = {},
+    onOpenDeviceStatus: () -> Unit = {},
     onOpenDeveloperDiagnostics: () -> Unit,
     onNavigateBack: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val btConnected by audioSettingsViewModel.isBluetoothConnected.collectAsState()
+    val btDeviceName by audioSettingsViewModel.bluetoothDeviceName.collectAsState()
+    val speakerFallback by audioSettingsViewModel.speakerFallbackEnabled.collectAsState()
+
     val prefs = uiState.ttsPreferences
-    val isOfflineModelInstalled = com.example.blindassistcompanion.domain.speech.WhisperModelVariant.TINY_Q5_1 in
-        uiState.whisperModelState.installedVariants
+    val isOfflineModelInstalled = WhisperModelVariant.TINY_Q5_1 in uiState.whisperModelState.installedVariants
     val isDownloading = uiState.whisperModelState.lifecycleState == WhisperModelLifecycleState.DOWNLOADING
 
     Scaffold(
@@ -72,14 +108,14 @@ fun SettingsScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Settings",
+                            text = "Accessible Settings",
                             color = Color.White,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Assistant language & voice preferences",
-                            color = Color(0xFF7E8494),
+                            text = "Language, contacts, Bluetooth & camera setup",
+                            color = Color(0xFF9095A6),
                             fontSize = 12.sp
                         )
                     }
@@ -110,11 +146,11 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            SettingsCard(title = "Assistant Language") {
+            SettingsCard(title = "Preferred Language") {
                 Text(
-                    text = "Used consistently for voice recognition and spoken replies.",
-                    color = Color(0xFF9095A6),
-                    fontSize = 12.sp
+                    text = "Used across voice commands, speech recognition, and spoken feedback.",
+                    color = Color(0xFFB5BAC9),
+                    fontSize = 13.sp
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -129,6 +165,7 @@ fun SettingsScreen(
                                 .defaultMinSize(minHeight = 48.dp)
                                 .semantics {
                                     contentDescription = "Select assistant language ${locale.displayName}"
+                                    stateDescription = if (selected) "Selected" else "Not selected"
                                 },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (selected) SettingsAccentTeal else Color(0xFF2B2E42),
@@ -149,16 +186,16 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsCard(title = "Voice Output Speed & Pitch") {
+            SettingsCard(title = "Voice Speed & Pitch") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Speech Rate", color = Color(0xFF7E8494), fontSize = 12.sp)
+                    Text("Speech Rate", color = Color(0xFFB5BAC9), fontSize = 13.sp)
                     Text(
                         "${String.format(Locale.US, "%.2f", prefs.speechRate)}x",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -166,6 +203,7 @@ fun SettingsScreen(
                     value = prefs.speechRate,
                     onValueChange = { viewModel.setSpeechRate(it) },
                     valueRange = TtsPreferences.MIN_RATE..TtsPreferences.MAX_RATE,
+                    modifier = Modifier.semantics { contentDescription = "Voice speech rate slider" },
                     colors = SliderDefaults.colors(
                         thumbColor = SettingsAccentTeal,
                         activeTrackColor = SettingsAccentTeal,
@@ -177,11 +215,11 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Voice Pitch", color = Color(0xFF7E8494), fontSize = 12.sp)
+                    Text("Voice Pitch", color = Color(0xFFB5BAC9), fontSize = 13.sp)
                     Text(
                         String.format(Locale.US, "%.2f", prefs.pitch),
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -189,6 +227,7 @@ fun SettingsScreen(
                     value = prefs.pitch,
                     onValueChange = { viewModel.setPitch(it) },
                     valueRange = TtsPreferences.MIN_PITCH..TtsPreferences.MAX_PITCH,
+                    modifier = Modifier.semantics { contentDescription = "Voice pitch slider" },
                     colors = SliderDefaults.colors(
                         thumbColor = SettingsAccentTeal,
                         activeTrackColor = SettingsAccentTeal,
@@ -211,21 +250,123 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsCard(title = "Offline Speech Model") {
+            SettingsCard(title = "Emergency Contacts") {
+                Text(
+                    text = "Manage priority contacts who receive SOS SMS alerts and emergency calls.",
+                    color = Color(0xFFB5BAC9),
+                    fontSize = 13.sp
+                )
+                Button(
+                    onClick = onOpenEmergencyContacts,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Manage emergency contacts and family list" },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SettingsAccentTeal,
+                        contentColor = SettingsTextOnAccent
+                    )
+                ) {
+                    Text("Manage Emergency Contacts", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            SettingsCard(title = "Bluetooth Glasses & Speaker Routing") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Audio Output", color = Color(0xFFB5BAC9), fontSize = 13.sp)
+                    Text(
+                        text = if (btConnected) {
+                            "Connected (${btDeviceName ?: "Bluetooth Audio"})"
+                        } else {
+                            "Disconnected"
+                        },
+                        color = if (btConnected) SettingsAccentTeal else Color(0xFFFFCC80),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable(role = Role.Switch) {
+                            audioSettingsViewModel.setSpeakerFallback(!speakerFallback)
+                        }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Allow phone speaker fallback when Bluetooth audio disconnects"
+                            stateDescription = if (speakerFallback) "Enabled" else "Muted for privacy"
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Phone speaker fallback if Bluetooth disconnects",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = speakerFallback,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SettingsTextOnAccent,
+                            checkedTrackColor = SettingsAccentTeal,
+                            uncheckedThumbColor = Color(0xFF9095A6),
+                            uncheckedTrackColor = Color(0xFF2B2E42)
+                        )
+                    )
+                }
+                Text(
+                    text = audioSettingsViewModel.buttonNote,
+                    color = Color(0xFFB5BAC9),
+                    fontSize = 12.sp
+                )
+                OutlinedButton(
+                    onClick = { audioSettingsViewModel.refreshAudioDevices() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Refresh Bluetooth audio connection state" }
+                ) {
+                    Text("Refresh Bluetooth Audio State", color = Color.White)
+                }
+            }
+
+            SettingsCard(title = "Camera Configuration") {
+                Text(
+                    text = "Target hardware: DFRobot ESP32-S3 OV3660 over local Wi-Fi (Stage 3 integration).",
+                    color = Color(0xFFB5BAC9),
+                    fontSize = 13.sp
+                )
+                OutlinedButton(
+                    onClick = onOpenDeviceStatus,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Open camera and device status" }
+                ) {
+                    Text("Check Camera & Device Status", color = Color.White)
+                }
+            }
+
+            SettingsCard(title = "Offline Resource Setup") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Status", color = Color(0xFF7E8494), fontSize = 12.sp)
+                    Text("Offline Speech", color = Color(0xFFB5BAC9), fontSize = 13.sp)
                     Text(
                         text = when {
                             isDownloading -> "Downloading..."
-                            isOfflineModelInstalled -> "Assistant ready (Offline)"
+                            isOfflineModelInstalled -> "Assistant ready"
                             else -> "One-time setup required"
                         },
-                        color = if (isOfflineModelInstalled) Color(0xFF66BB6A) else SettingsAccentTeal,
-                        fontSize = 12.sp,
+                        color = if (isOfflineModelInstalled) SettingsAccentTeal else Color(0xFFFFCC80),
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -244,9 +385,7 @@ fun SettingsScreen(
                 } else if (!isOfflineModelInstalled) {
                     Button(
                         onClick = {
-                            viewModel.selectWhisperModelVariant(
-                                com.example.blindassistcompanion.domain.speech.WhisperModelVariant.TINY_Q5_1
-                            )
+                            viewModel.selectWhisperModelVariant(WhisperModelVariant.TINY_Q5_1)
                             viewModel.downloadSelectedWhisperModel()
                         },
                         modifier = Modifier
@@ -263,10 +402,10 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsCard(title = "Developer Options") {
+            SettingsCard(title = "Advanced / Developer Settings") {
                 Text(
-                    text = "Detailed Whisper logs, WAV playback, and on-device STT telemetry.",
-                    color = Color(0xFF9095A6),
+                    text = "Technical speech telemetry, WAV test recording, and manual model loading.",
+                    color = Color(0xFFB5BAC9),
                     fontSize = 12.sp
                 )
                 OutlinedButton(

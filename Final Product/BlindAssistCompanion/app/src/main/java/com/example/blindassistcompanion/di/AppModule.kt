@@ -8,8 +8,11 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.blindassistcompanion.BuildConfig
 import com.example.blindassistcompanion.data.ai.GeminiGenerativeAiRepositoryImpl
+import com.example.blindassistcompanion.data.audio.AndroidFeedbackCuePlayer
 import com.example.blindassistcompanion.data.audio.AndroidLocalPcmRecorder
 import com.example.blindassistcompanion.data.audio.BluetoothAudioRecorderImpl
+import com.example.blindassistcompanion.data.audio.CentralAudioArbitrator
+import com.example.blindassistcompanion.data.hardware.AndroidMediaButtonGlassesHandler
 import com.example.blindassistcompanion.data.camera.AndroidSampleFrameProvider
 import com.example.blindassistcompanion.data.camera.SampleFrameProvider
 import com.example.blindassistcompanion.data.local.AppDatabase
@@ -30,6 +33,11 @@ import com.example.blindassistcompanion.data.speech.NetworkConnectivityChecker
 import com.example.blindassistcompanion.data.speech.WhisperCppSpeechRecognitionEngine
 import com.example.blindassistcompanion.data.tts.AndroidTtsRepositoryImpl
 import com.example.blindassistcompanion.data.tts.SharedPreferencesTtsPreferencesRepository
+import com.example.blindassistcompanion.domain.audio.AudioArbitrator
+import com.example.blindassistcompanion.domain.audio.FeedbackCuePlayer
+import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
+import com.example.blindassistcompanion.domain.hardware.UnintegratedWakeWordEngine
+import com.example.blindassistcompanion.domain.hardware.WakeWordEngine
 import com.example.blindassistcompanion.domain.repository.AudioRecorder
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.FamilyRepository
@@ -223,4 +231,28 @@ abstract class RepositoryModule {
     abstract fun bindSpeechDiagnosticsRepository(
         impl: AndroidSpeechDiagnosticsRepository
     ): SpeechDiagnosticsRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindFeedbackCuePlayer(
+        impl: AndroidFeedbackCuePlayer
+    ): FeedbackCuePlayer
+
+    @Binds
+    @Singleton
+    abstract fun bindAudioArbitrator(
+        impl: CentralAudioArbitrator
+    ): AudioArbitrator
+
+    @Binds
+    @Singleton
+    abstract fun bindWakeWordEngine(
+        impl: UnintegratedWakeWordEngine
+    ): WakeWordEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindBluetoothControlHandler(
+        impl: AndroidMediaButtonGlassesHandler
+    ): BluetoothControlHandler
 }
