@@ -44,8 +44,78 @@ data class HybridSpeechResult(
     val localeTag: String,
     val engineType: SpeechEngineType,
     val providerLabel: String,
-    val isOnline: Boolean
+    val isOnline: Boolean,
+    val detectedLanguageCode: String = localeTag,
+    val detectionConfidence: Float? = null,
+    val recognitionLatencyMs: Long = 0L,
+    val isUncertain: Boolean = false,
+    val uncertaintyReason: String? = null
 )
+
+object LanguageDetectionResolver {
+    private val nonSpeechRegex = Regex("^\\[.*\\]$|^\\(.*\\)$")
+    private val whitespaceRegex = Regex("\\s+")
+
+    private val marathiDistinctMarkers = listOf(
+        "माझ्या", "माझ", "आहे", "आहेत", "सांगा", "थांबा", "सुरू", "मदत",
+        "वाचा", "कॅमेरा", "कॅमेऱ्याची", "चष्मा", "चष्म्याची", "घरी", "पुन्हा",
+        "आणीबाणी", "स्थिती", "रंग", "कोण", "काय आहे"
+    )
+    private val hindiDistinctMarkers = listOf(
+        "मेरे", "मेरा", "मेरी", "है", "हैं", "बताओ", "रुकें", "बंद", "शुरू",
+        "मदद", "पढ़ो", "कैमरा", "कैमरे", "चश्मा", "चश्मे", "घर", "दोहराएं",
+        "आपातकालीन", "स्थिति", "कहाँ", "क्या है", "करो"
+    )
+
+    fun resolveUtteranceLocale(
+        transcript: String,
+        providerDetectedLanguage: String?,
+        previousLocale: SupportedTtsLocale
+    ): Pair<SupportedTtsLocale, String> {
+        val cleaned = transcript.trim()
+        val rawCode = providerDetectedLanguage?.trim()?.lowercase().orEmpty()
+        val hasDevanagari = cleaned.any { it in '\u0900'..'\u097F' }
+        val hasLatinLetters = cleaned.any { it in 'a'..'z' || it in 'A'..'Z' }
+        val wordCount = cleaned.split(whitespaceRegex).count { it.isNotBlank() }
+
+        // Very short or empty noise should stay in the previous conversational language
+        if (cleaned.isBlank() || nonSpeechRegex.matches(cleaned)) {
+            return previousLocale to (rawCode.ifBlank { previousLocale.tag })
+        }
+
+        if (hasDevanagari) {
+            val isMarathiScriptCue = marathiDistinctMarkers.any { cleaned.contains(it) }
+            val isHindiScriptCue = hindiDistinctMarkers.any { cleaned.contains(it) }
+            val resolved = when {
+                rawCode.startsWith("mr") && !isHindiScriptCue -> SupportedTtsLocale.MR_IN
+                isMarathiScriptCue && !isHindiScriptCue -> SupportedTtsLocale.MR_IN
+                isHindiScriptCue && !isMarathiScriptCue -> SupportedTtsLocale.HI_IN
+                rawCode.startsWith("mr") -> SupportedTtsLocale.MR_IN
+                rawCode.startsWith("hi") -> SupportedTtsLocale.HI_IN
+                previousLocale == SupportedTtsLocale.MR_IN || previousLocale == SupportedTtsLocale.HI_IN -> previousLocale
+                else -> SupportedTtsLocale.HI_IN
+            }
+            val code = rawCode.ifBlank {
+                if (resolved == SupportedTtsLocale.MR_IN) "mr" else "hi"
+            }
+            return resolved to code
+        }
+
+        // Pure or predominantly Latin utterance
+        if (hasLatinLetters) {
+            // Short ambiguous tokens ("ok", "yes", "stop") keep previous locale if provider didn't explicitly switch
+            if (wordCount <= 1 && rawCode.isBlank()) {
+                return previousLocale to previousLocale.tag
+            }
+            if (rawCode.startsWith("hi")) return SupportedTtsLocale.HI_IN to rawCode
+            if (rawCode.startsWith("mr")) return SupportedTtsLocale.MR_IN to rawCode
+            return SupportedTtsLocale.EN_IN to (rawCode.ifBlank { "en" })
+        }
+
+        return ExtensibleLanguageRegistry.resolveBcp47ToTtsLocale(rawCode, previousLocale) to
+            (rawCode.ifBlank { previousLocale.tag })
+    }
+}
 
 object SpeechTranscriptValidator {
     private val nonSpeechRegex = Regex("^\\[.*\\]$|^\\(.*\\)$")
@@ -74,6 +144,19 @@ object SpeechTranscriptValidator {
                 UncertainRecognitionException(
                     rawTranscript = cleaned,
                     message = "Offline Whisper did not produce ${locale.displayName} Devanagari script (got \"$cleaned\")."
+                )
+            )
+        }
+        return Result.success(cleaned)
+    }
+
+    fun validateAutomaticTranscript(transcript: String): Result<String> {
+        val cleaned = transcript.trim()
+        if (cleaned.isEmpty() || nonSpeechRegex.matches(cleaned)) {
+            return Result.failure(
+                UncertainRecognitionException(
+                    rawTranscript = cleaned,
+                    message = "Speech was empty or non-verbal."
                 )
             )
         }
@@ -193,11 +276,12 @@ interface SpeechRecognitionManager {
     fun setEngineSelection(selection: SpeechEngineSelection)
     fun evaluateRoute(localeTag: String, isNativeVerifiedOffline: Boolean): SpeechRouteDecision
     fun refreshConnectivity(): Boolean
-    fun isSpeechProviderReady(locale: SupportedTtsLocale): Boolean = true
+    fun isSpeechProviderReady(locale: SupportedTtsLocale, autoDetectLanguage: Boolean = true): Boolean = true
     suspend fun recognizeSingleUtterance(
         locale: SupportedTtsLocale,
         outputWavFile: File,
-        onCaptureStarted: () -> Unit = {}
+        onCaptureStarted: () -> Unit = {},
+        autoDetectLanguage: Boolean = false
     ): Result<HybridSpeechResult>
     fun stopActiveRecognition()
 

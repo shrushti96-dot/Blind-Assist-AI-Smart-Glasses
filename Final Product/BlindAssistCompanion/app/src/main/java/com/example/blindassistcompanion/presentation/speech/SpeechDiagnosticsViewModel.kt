@@ -434,6 +434,10 @@ class SpeechDiagnosticsViewModel(
         ttsPreferencesRepository.setPreferredLocale(locale)
     }
 
+    fun setAutoDetectLanguage(enabled: Boolean) {
+        ttsPreferencesRepository.setAutoDetectLanguage(enabled)
+    }
+
     fun setSpeechRate(rate: Float) {
         ttsPreferencesRepository.setSpeechRate(rate)
     }

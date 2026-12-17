@@ -21,12 +21,31 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 
+data class NativeSttResult(
+    val transcript: String,
+    val confidence: Float? = null,
+    val latencyMs: Long = 0L
+)
+
 interface NativeEnglishRecognizer {
     fun isOnDeviceAvailable(): Boolean
     suspend fun recognizeOnceEnIn(
         timeoutMs: Long = 7_000L,
         onReadyForSpeech: () -> Unit = {}
     ): Result<String>
+    suspend fun recognizeOnceEnInDetailed(
+        timeoutMs: Long = 7_000L,
+        onReadyForSpeech: () -> Unit = {}
+    ): Result<NativeSttResult> {
+        val start = System.currentTimeMillis()
+        return recognizeOnceEnIn(timeoutMs, onReadyForSpeech).map { text ->
+            NativeSttResult(
+                transcript = text,
+                confidence = null,
+                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            )
+        }
+    }
     fun cancel()
 }
 
@@ -39,7 +58,7 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
     @Volatile
     private var activeRecognizer: SpeechRecognizer? = null
     @Volatile
-    private var activeContinuation: CancellableContinuation<Result<String>>? = null
+    private var activeContinuation: CancellableContinuation<Result<NativeSttResult>>? = null
 
     override fun isOnDeviceAvailable(): Boolean {
         val hasMic = ContextCompat.checkSelfPermission(
@@ -55,10 +74,18 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
         timeoutMs: Long,
         onReadyForSpeech: () -> Unit
     ): Result<String> {
+        return recognizeOnceEnInDetailed(timeoutMs, onReadyForSpeech).map { it.transcript }
+    }
+
+    override suspend fun recognizeOnceEnInDetailed(
+        timeoutMs: Long,
+        onReadyForSpeech: () -> Unit
+    ): Result<NativeSttResult> {
         if (!isOnDeviceAvailable()) {
             return Result.failure(IllegalStateException("Android on-device English STT unavailable."))
         }
 
+        val startMs = System.currentTimeMillis()
         val outcome = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 activeContinuation = cont
@@ -107,14 +134,26 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
                             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                                 ?.firstOrNull()
                                 ?.trim()
-                            Log.d("NeuroEdgeNativeStt", "onResults text=${text ?: "<empty>"}")
+                            val conf = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                                ?.firstOrNull()
+                                ?.takeIf { !it.isNaN() && it in 0.0f..1.0f }
+                            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                            Log.d("NeuroEdgeNativeStt", "onResults text=${text ?: "<empty>"} conf=$conf latency=${elapsed}ms")
                             cleanupRecognizer(recognizer)
                             activeContinuation = null
                             if (cont.isActive) {
                                 if (text.isNullOrBlank()) {
                                     cont.resume(Result.failure(IllegalStateException("Native EN STT returned empty text.")))
                                 } else {
-                                    cont.resume(Result.success(text))
+                                    cont.resume(
+                                        Result.success(
+                                            NativeSttResult(
+                                                transcript = text,
+                                                confidence = conf,
+                                                latencyMs = elapsed
+                                            )
+                                        )
+                                    )
                                 }
                             }
                         }

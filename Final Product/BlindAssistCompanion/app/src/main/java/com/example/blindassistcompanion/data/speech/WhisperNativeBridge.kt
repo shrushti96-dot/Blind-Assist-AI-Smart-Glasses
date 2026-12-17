@@ -16,7 +16,10 @@ enum class NativeTranscribeStatus(val code: Byte) {
 }
 
 sealed interface NativeTranscribeOutcome {
-    data class Success(val text: String) : NativeTranscribeOutcome
+    data class Success(
+        val text: String,
+        val detectedLanguageCode: String? = null
+    ) : NativeTranscribeOutcome
     data class Cancelled(val reason: String) : NativeTranscribeOutcome
     data class Busy(val reason: String) : NativeTranscribeOutcome
     data class Failure(val reason: String) : NativeTranscribeOutcome
@@ -89,8 +92,8 @@ object WhisperNativeBridge : WhisperNativeApi {
                 loaded.exceptionOrNull()?.message ?: "libneuroedge_whisper.so failed to load"
             )
         }
-        val raw = nativeTranscribePcm(handlePtr, pcmSamples, languageCode, numThreads)
-        return decodeOutcome(raw)
+        val raw = nativeTranscribePcmWithMeta(handlePtr, pcmSamples, languageCode, numThreads)
+        return decodeMetaOutcome(raw)
     }
 
     override fun getSystemInfo(): String {
@@ -125,10 +128,47 @@ object WhisperNativeBridge : WhisperNativeApi {
         }
     }
 
+    fun decodeMetaOutcome(raw: ByteArray): NativeTranscribeOutcome {
+        if (raw.size < 2) {
+            return decodeOutcome(raw)
+        }
+        val status = NativeTranscribeStatus.fromByte(raw[0])
+        val langLen = (raw[1].toInt() and 0xFF).coerceAtMost(raw.size - 2)
+        val langCode = if (langLen > 0) {
+            String(raw, 2, langLen, StandardCharsets.UTF_8).trim().ifBlank { null }
+        } else {
+            null
+        }
+        val textOffset = 2 + langLen
+        val payload = if (raw.size > textOffset) {
+            String(raw, textOffset, raw.size - textOffset, StandardCharsets.UTF_8).trim()
+        } else {
+            ""
+        }
+        return when (status) {
+            NativeTranscribeStatus.OK -> NativeTranscribeOutcome.Success(payload, detectedLanguageCode = langCode)
+            NativeTranscribeStatus.CANCELLED -> NativeTranscribeOutcome.Cancelled(
+                payload.ifBlank { "Whisper transcription cancelled" }
+            )
+            NativeTranscribeStatus.BUSY -> NativeTranscribeOutcome.Busy(
+                payload.ifBlank { "Whisper engine is busy" }
+            )
+            NativeTranscribeStatus.ERROR -> NativeTranscribeOutcome.Failure(
+                payload.ifBlank { "Unknown native Whisper error" }
+            )
+        }
+    }
+
     private external fun nativeInitFromFile(modelPath: String): Long
     private external fun nativeFree(handlePtr: Long)
     private external fun nativeCancel(handlePtr: Long)
     private external fun nativeTranscribePcm(
+        handlePtr: Long,
+        pcmSamples: FloatArray,
+        languageCode: String,
+        numThreads: Int
+    ): ByteArray
+    private external fun nativeTranscribePcmWithMeta(
         handlePtr: Long,
         pcmSamples: FloatArray,
         languageCode: String,

@@ -19,6 +19,8 @@ import com.example.blindassistcompanion.data.local.AppDatabase
 import com.example.blindassistcompanion.data.local.FamilyDao
 import com.example.blindassistcompanion.data.ml.FaceEmbeddingPipeline
 import com.example.blindassistcompanion.data.ml.FaceEmbeddingPipelineImpl
+import com.example.blindassistcompanion.data.navigation.AndroidNavigationCoordinator
+import com.example.blindassistcompanion.data.navigation.SharedPreferencesSavedPlacesRepository
 import com.example.blindassistcompanion.data.repository.CameraRepositoryImpl
 import com.example.blindassistcompanion.data.repository.FamilyRepositoryImpl
 import com.example.blindassistcompanion.data.sarvam.SarvamApiService
@@ -38,6 +40,8 @@ import com.example.blindassistcompanion.domain.audio.FeedbackCuePlayer
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
 import com.example.blindassistcompanion.domain.hardware.UnintegratedWakeWordEngine
 import com.example.blindassistcompanion.domain.hardware.WakeWordEngine
+import com.example.blindassistcompanion.domain.navigation.NavigationCoordinator
+import com.example.blindassistcompanion.domain.navigation.SavedPlacesRepository
 import com.example.blindassistcompanion.domain.repository.AudioRecorder
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.FamilyRepository
@@ -255,4 +259,16 @@ abstract class RepositoryModule {
     abstract fun bindBluetoothControlHandler(
         impl: AndroidMediaButtonGlassesHandler
     ): BluetoothControlHandler
+
+    @Binds
+    @Singleton
+    abstract fun bindSavedPlacesRepository(
+        impl: SharedPreferencesSavedPlacesRepository
+    ): SavedPlacesRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindNavigationCoordinator(
+        impl: AndroidNavigationCoordinator
+    ): NavigationCoordinator
 }

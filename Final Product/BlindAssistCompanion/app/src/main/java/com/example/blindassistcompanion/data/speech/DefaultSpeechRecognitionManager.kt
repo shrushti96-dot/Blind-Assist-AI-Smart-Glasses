@@ -7,6 +7,7 @@ import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
 import com.example.blindassistcompanion.domain.repository.WhisperModelManager
 import com.example.blindassistcompanion.domain.speech.ActiveMicOwner
 import com.example.blindassistcompanion.domain.speech.HybridSpeechResult
+import com.example.blindassistcompanion.domain.speech.LanguageDetectionResolver
 import com.example.blindassistcompanion.domain.speech.OfflineSetupRequiredException
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.SpeechEngineRouter
@@ -141,7 +142,7 @@ class DefaultSpeechRecognitionManager(
         return decision
     }
 
-    override fun isSpeechProviderReady(locale: SupportedTtsLocale): Boolean {
+    override fun isSpeechProviderReady(locale: SupportedTtsLocale, autoDetectLanguage: Boolean): Boolean {
         val isOnline = refreshConnectivity()
         val hasSarvamKey = sarvamApiKeyProvider().isNotBlank() && sarvamApi != null
         val canTryOnlineSarvam = isOnline &&
@@ -149,7 +150,7 @@ class DefaultSpeechRecognitionManager(
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
         val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
             whisperEngine.loadedVariant.value != null
-        val canTryNativeEnOffline = locale == SupportedTtsLocale.EN_IN &&
+        val canTryNativeEnOffline = (locale == SupportedTtsLocale.EN_IN || autoDetectLanguage) &&
             nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
         return canTryOnlineSarvam || hasWhisperModel || canTryNativeEnOffline
@@ -158,7 +159,8 @@ class DefaultSpeechRecognitionManager(
     override suspend fun recognizeSingleUtterance(
         locale: SupportedTtsLocale,
         outputWavFile: File,
-        onCaptureStarted: () -> Unit
+        onCaptureStarted: () -> Unit,
+        autoDetectLanguage: Boolean
     ): Result<HybridSpeechResult> = withContext(Dispatchers.IO) {
         val recorder = localPcmRecorder
             ?: return@withContext Result.failure(IllegalStateException("Local PCM recorder is unavailable."))
@@ -171,18 +173,20 @@ class DefaultSpeechRecognitionManager(
 
         val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
             whisperEngine.loadedVariant.value != null
-        val canTryNativeEnOffline = locale == SupportedTtsLocale.EN_IN &&
-            nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
+        val nativeEnAvailable = nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
+        // In Automatic Multilingual Mode, do NOT force English-only native STT ahead of Whisper;
+        // retain it as manual EN_IN fast-path or fallback when Whisper is unavailable.
+        val shouldTryNativeEnFirst = !autoDetectLanguage && locale == SupportedTtsLocale.EN_IN && nativeEnAvailable
 
         runCatching {
             Log.d(
                 TAG,
-                "recognizeSingleUtterance locale=${locale.tag} online=$isOnline sarvam=$canTryOnlineSarvam nativeEn=$canTryNativeEnOffline whisper=$hasWhisperModel"
+                "recognizeSingleUtterance auto=$autoDetectLanguage fallback=${locale.tag} online=$isOnline sarvam=$canTryOnlineSarvam nativeEn=$nativeEnAvailable whisper=$hasWhisperModel"
             )
         }
 
-        if (!canTryOnlineSarvam && !hasWhisperModel && !canTryNativeEnOffline) {
+        if (!canTryOnlineSarvam && !hasWhisperModel && !nativeEnAvailable) {
             return@withContext Result.failure(
                 OfflineSetupRequiredException(
                     "One-time offline speech setup required. Connect once to download the offline speech model."
@@ -190,8 +194,7 @@ class DefaultSpeechRecognitionManager(
             )
         }
 
-        // Offline English fast-path via verified Android native STT (with Whisper fallback on failure)
-        if (!canTryOnlineSarvam && canTryNativeEnOffline) {
+        if (!canTryOnlineSarvam && shouldTryNativeEnFirst) {
             val nativeLock = acquireMicForNativeStt()
             if (nativeLock.isFailure) {
                 return@withContext Result.failure(
@@ -199,19 +202,22 @@ class DefaultSpeechRecognitionManager(
                 )
             }
             val nativeResult = try {
-                nativeEnglishRecognizer.recognizeOnceEnIn(onReadyForSpeech = onCaptureStarted)
+                nativeEnglishRecognizer!!.recognizeOnceEnInDetailed(onReadyForSpeech = onCaptureStarted)
             } finally {
                 releaseNativeStt()
             }
             if (nativeResult.isSuccess) {
-                val transcript = nativeResult.getOrThrow()
+                val res = nativeResult.getOrThrow()
                 return@withContext Result.success(
                     HybridSpeechResult(
-                        transcript = transcript,
-                        localeTag = locale.tag,
+                        transcript = res.transcript,
+                        localeTag = SupportedTtsLocale.EN_IN.tag,
                         engineType = SpeechEngineType.ANDROID_ON_DEVICE,
                         providerLabel = "Android On-Device (EN)",
-                        isOnline = false
+                        isOnline = false,
+                        detectedLanguageCode = "en-IN",
+                        detectionConfidence = res.confidence,
+                        recognitionLatencyMs = res.latencyMs
                     )
                 )
             }
@@ -254,15 +260,30 @@ class DefaultSpeechRecognitionManager(
 
         // Step 1 (if online + Sarvam configured): try Sarvam STT first
         if (canTryOnlineSarvam) {
-            val sarvamTranscript = trySarvamTranscribe(outputWavFile, locale)
-            if (sarvamTranscript.isSuccess) {
+            val sarvamStart = System.currentTimeMillis()
+            val sarvamRes = trySarvamTranscribeDetailed(outputWavFile, locale, autoDetectLanguage)
+            if (sarvamRes.isSuccess) {
+                val stt = sarvamRes.getOrThrow()
+                val latency = (System.currentTimeMillis() - sarvamStart).coerceAtLeast(1L)
+                val (resolvedLocale, detectedCode) = if (autoDetectLanguage) {
+                    LanguageDetectionResolver.resolveUtteranceLocale(
+                        transcript = stt.transcript,
+                        providerDetectedLanguage = stt.languageCode,
+                        previousLocale = locale
+                    )
+                } else {
+                    locale to (stt.languageCode ?: locale.tag)
+                }
                 return@withContext Result.success(
                     HybridSpeechResult(
-                        transcript = sarvamTranscript.getOrThrow(),
-                        localeTag = locale.tag,
+                        transcript = stt.transcript,
+                        localeTag = resolvedLocale.tag,
                         engineType = SpeechEngineType.SARVAM_ONLINE,
                         providerLabel = "Sarvam Online",
-                        isOnline = true
+                        isOnline = true,
+                        detectedLanguageCode = detectedCode,
+                        detectionConfidence = null,
+                        recognitionLatencyMs = latency
                     )
                 )
             }
@@ -271,8 +292,33 @@ class DefaultSpeechRecognitionManager(
             }
         }
 
-        // Step 2: Offline Whisper fallback / primary Hindi & Marathi path
+        // Step 2: Offline Whisper / fallback if Whisper unavailable
         if (!hasWhisperModel) {
+            if (nativeEnAvailable && autoDetectLanguage) {
+                val nativeLock = acquireMicForNativeStt()
+                if (nativeLock.isSuccess) {
+                    val nativeResult = try {
+                        nativeEnglishRecognizer!!.recognizeOnceEnInDetailed()
+                    } finally {
+                        releaseNativeStt()
+                    }
+                    if (nativeResult.isSuccess) {
+                        val res = nativeResult.getOrThrow()
+                        return@withContext Result.success(
+                            HybridSpeechResult(
+                                transcript = res.transcript,
+                                localeTag = SupportedTtsLocale.EN_IN.tag,
+                                engineType = SpeechEngineType.ANDROID_ON_DEVICE,
+                                providerLabel = "Android On-Device Fallback (EN)",
+                                isOnline = false,
+                                detectedLanguageCode = "en-IN",
+                                detectionConfidence = res.confidence,
+                                recognitionLatencyMs = res.latencyMs
+                            )
+                        )
+                    }
+                }
+            }
             return@withContext Result.failure(
                 OfflineSetupRequiredException(
                     "One-time offline speech setup required."
@@ -287,41 +333,83 @@ class DefaultSpeechRecognitionManager(
             )
         }
 
-        val whisperLang = WhisperSpeechLanguage.fromLocaleTag(locale.tag)
+        val whisperLang = if (autoDetectLanguage) {
+            WhisperSpeechLanguage.AUTO
+        } else {
+            WhisperSpeechLanguage.fromLocaleTag(locale.tag)
+        }
         val whisperRes = whisperEngine.transcribeWavFile(outputWavFile, whisperLang)
         whisperRes.fold(
             onSuccess = { transcription ->
-                val validated = SpeechTranscriptValidator.validateForLocale(
-                    transcript = transcription.transcript,
-                    locale = locale,
-                    requireDevanagariScript = true
-                )
-                validated.fold(
-                    onSuccess = { validText ->
-                        Result.success(
-                            HybridSpeechResult(
-                                transcript = validText,
-                                localeTag = locale.tag,
-                                engineType = SpeechEngineType.WHISPER_OFFLINE,
-                                providerLabel = "Whisper Offline (${whisperLang.whisperCode})",
-                                isOnline = false
+                val rawDetected = transcription.detectedLanguageCode ?: whisperLang.whisperCode
+                if (autoDetectLanguage) {
+                    val autoValidated = SpeechTranscriptValidator.validateAutomaticTranscript(transcription.transcript)
+                    autoValidated.fold(
+                        onSuccess = { cleaned ->
+                            val (resolvedLocale, detectedCode) = LanguageDetectionResolver.resolveUtteranceLocale(
+                                transcript = cleaned,
+                                providerDetectedLanguage = rawDetected,
+                                previousLocale = locale
                             )
-                        )
-                    },
-                    onFailure = { uncertain ->
-                        val suffix = if (isOnline && !hasSarvamKey) {
-                            " Sarvam online STT key (SARVAM_API_KEY) is not configured."
-                        } else {
-                            ""
+                            runCatching {
+                                Log.d(
+                                    TAG,
+                                    "Whisper Auto: rawLang=$rawDetected -> resolved=${resolvedLocale.tag} latency=${transcription.inferenceLatencyMs}ms text=\"$cleaned\""
+                                )
+                            }
+                            Result.success(
+                                HybridSpeechResult(
+                                    transcript = cleaned,
+                                    localeTag = resolvedLocale.tag,
+                                    engineType = SpeechEngineType.WHISPER_OFFLINE,
+                                    providerLabel = "Whisper Offline (auto -> ${resolvedLocale.tag})",
+                                    isOnline = false,
+                                    detectedLanguageCode = detectedCode,
+                                    detectionConfidence = transcription.detectionConfidence,
+                                    recognitionLatencyMs = transcription.inferenceLatencyMs
+                                )
+                            )
+                        },
+                        onFailure = { uncertain ->
+                            Result.failure(uncertain)
                         }
-                        Result.failure(
-                            UncertainRecognitionException(
-                                rawTranscript = (uncertain as? UncertainRecognitionException)?.rawTranscript.orEmpty(),
-                                message = (uncertain.message ?: "Uncertain offline recognition.") + suffix
+                    )
+                } else {
+                    val validated = SpeechTranscriptValidator.validateForLocale(
+                        transcript = transcription.transcript,
+                        locale = locale,
+                        requireDevanagariScript = true
+                    )
+                    validated.fold(
+                        onSuccess = { validText ->
+                            Result.success(
+                                HybridSpeechResult(
+                                    transcript = validText,
+                                    localeTag = locale.tag,
+                                    engineType = SpeechEngineType.WHISPER_OFFLINE,
+                                    providerLabel = "Whisper Offline (${whisperLang.whisperCode})",
+                                    isOnline = false,
+                                    detectedLanguageCode = rawDetected,
+                                    detectionConfidence = transcription.detectionConfidence,
+                                    recognitionLatencyMs = transcription.inferenceLatencyMs
+                                )
                             )
-                        )
-                    }
-                )
+                        },
+                        onFailure = { uncertain ->
+                            val suffix = if (isOnline && !hasSarvamKey) {
+                                " Sarvam online STT key (SARVAM_API_KEY) is not configured."
+                            } else {
+                                ""
+                            }
+                            Result.failure(
+                                UncertainRecognitionException(
+                                    rawTranscript = (uncertain as? UncertainRecognitionException)?.rawTranscript.orEmpty(),
+                                    message = (uncertain.message ?: "Uncertain offline recognition.") + suffix
+                                )
+                            )
+                        }
+                    )
+                }
             },
             onFailure = { err ->
                 Result.failure(err)
@@ -339,17 +427,19 @@ class DefaultSpeechRecognitionManager(
         releasePcmRecorder()
     }
 
-    private suspend fun trySarvamTranscribe(
+    private suspend fun trySarvamTranscribeDetailed(
         wavFile: File,
-        locale: SupportedTtsLocale
-    ): Result<String> {
+        locale: SupportedTtsLocale,
+        autoDetectLanguage: Boolean
+    ): Result<com.example.blindassistcompanion.data.sarvam.SarvamSttResponse> {
         val service = sarvamApi
             ?: return Result.failure(IllegalStateException("Sarvam service unavailable."))
         return try {
             val requestFile = wavFile.asRequestBody("audio/wav".toMediaType())
             val body = MultipartBody.Part.createFormData("file", wavFile.name, requestFile)
             val model = "saaras:v4".toRequestBody("text/plain".toMediaType())
-            val languageCode = locale.tag.toRequestBody("text/plain".toMediaType())
+            val targetLangCode = if (autoDetectLanguage) "unknown" else locale.tag
+            val languageCode = targetLangCode.toRequestBody("text/plain".toMediaType())
             val mode = "transcribe".toRequestBody("text/plain".toMediaType())
             val response = service.transcribeSpeech(
                 file = body,
@@ -361,7 +451,7 @@ class DefaultSpeechRecognitionManager(
             if (text.isBlank()) {
                 Result.failure(IllegalStateException("Sarvam returned empty transcript."))
             } else {
-                Result.success(text)
+                Result.success(response.copy(transcript = text))
             }
         } catch (t: Throwable) {
             Result.failure(t)

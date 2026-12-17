@@ -25,6 +25,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -36,6 +38,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,6 +57,7 @@ import androidx.lifecycle.ViewModel
 import com.example.blindassistcompanion.domain.assistant.AssistantSessionStateMachine
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
+import com.example.blindassistcompanion.domain.navigation.SavedPlacesRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
@@ -68,12 +74,14 @@ private val SettingsTextOnAccent = Color(0xFF142822)
 class AssistiveAudioSettingsViewModel @Inject constructor(
     private val audioArbitrator: AudioArbitrator,
     private val bluetoothControlHandler: BluetoothControlHandler,
-    private val assistantSessionStateMachine: AssistantSessionStateMachine
+    private val assistantSessionStateMachine: AssistantSessionStateMachine,
+    private val savedPlacesRepository: SavedPlacesRepository
 ) : ViewModel() {
     val isBluetoothConnected = audioArbitrator.isBluetoothAudioConnected
     val bluetoothDeviceName = audioArbitrator.bluetoothDeviceName
     val speakerFallbackEnabled = audioArbitrator.speakerFallbackEnabled
     val conversationMode = assistantSessionStateMachine.conversationMode
+    val savedPlaces = savedPlacesRepository.savedPlaces
     val buttonNote = bluetoothControlHandler.buttonCapabilityNote
 
     fun setSpeakerFallback(enabled: Boolean) {
@@ -82,6 +90,18 @@ class AssistiveAudioSettingsViewModel @Inject constructor(
 
     fun setConversationMode(enabled: Boolean) {
         assistantSessionStateMachine.setConversationMode(enabled)
+    }
+
+    fun saveHomeDestination(addressOrQuery: String) {
+        savedPlacesRepository.saveHomeDestination(addressOrQuery)
+    }
+
+    fun saveCustomPlace(label: String, addressOrQuery: String) {
+        savedPlacesRepository.savePlace(label, addressOrQuery)
+    }
+
+    fun removeSavedPlace(id: String) {
+        savedPlacesRepository.removePlace(id)
     }
 
     fun refreshAudioDevices() {
@@ -104,6 +124,12 @@ fun SettingsScreen(
     val btDeviceName by audioSettingsViewModel.bluetoothDeviceName.collectAsState()
     val speakerFallback by audioSettingsViewModel.speakerFallbackEnabled.collectAsState()
     val conversationMode by audioSettingsViewModel.conversationMode.collectAsState()
+    val savedPlaces by audioSettingsViewModel.savedPlaces.collectAsState()
+
+    val savedHomeText = savedPlaces.firstOrNull { it.isHome }?.addressOrQuery.orEmpty()
+    var homeInput by remember(savedHomeText) { mutableStateOf(savedHomeText) }
+    var customPlaceLabel by remember { mutableStateOf("") }
+    var customPlaceAddress by remember { mutableStateOf("") }
 
     val prefs = uiState.ttsPreferences
     val isOfflineModelInstalled = WhisperModelVariant.TINY_Q5_1 in uiState.whisperModelState.installedVariants
@@ -154,11 +180,45 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            SettingsCard(title = "Preferred Language") {
+            SettingsCard(title = "Language Preference") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Automatic language detection",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Detect English, Hindi, or Marathi automatically on every utterance.",
+                            color = Color(0xFFB5BAC9),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = prefs.autoDetectLanguage,
+                        onCheckedChange = { viewModel.setAutoDetectLanguage(it) },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Automatic language detection"
+                            stateDescription = if (prefs.autoDetectLanguage) "Enabled" else "Disabled"
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SettingsTextOnAccent,
+                            checkedTrackColor = SettingsAccentTeal,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFF2B2E42)
+                        )
+                    )
+                }
+
                 Text(
-                    text = "Used across voice commands, speech recognition, and spoken feedback.",
+                    text = "Manual fallback language (greeting and manual override):",
                     color = Color(0xFFB5BAC9),
-                    fontSize = 13.sp
+                    fontSize = 12.sp
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -172,7 +232,7 @@ fun SettingsScreen(
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
                                 .semantics {
-                                    contentDescription = "Select assistant language ${locale.displayName}"
+                                    contentDescription = "Select fallback language ${locale.displayName}"
                                     stateDescription = if (selected) "Selected" else "Not selected"
                                 },
                             colors = ButtonDefaults.buttonColors(
@@ -189,6 +249,111 @@ fun SettingsScreen(
                                 fontSize = 13.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
+                        }
+                    }
+                }
+            }
+
+            SettingsCard(title = "Saved Places & Navigation") {
+                Text(
+                    text = "Set your Home destination or frequent places for voice walking directions via Google Maps.",
+                    color = Color(0xFFB5BAC9),
+                    fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    value = homeInput,
+                    onValueChange = { homeInput = it },
+                    label = { Text("Home address or landmark", color = Color(0xFFB5BAC9)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SettingsAccentTeal,
+                        unfocusedBorderColor = Color(0xFF2C2C3C),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+                Button(
+                    onClick = { audioSettingsViewModel.saveHomeDestination(homeInput) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Save Home destination" },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SettingsAccentTeal,
+                        contentColor = SettingsTextOnAccent
+                    )
+                ) {
+                    Text("Save Home", fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedTextField(
+                    value = customPlaceLabel,
+                    onValueChange = { customPlaceLabel = it },
+                    label = { Text("Place name (e.g., Office, Clinic)", color = Color(0xFFB5BAC9)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SettingsAccentTeal,
+                        unfocusedBorderColor = Color(0xFF2C2C3C),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+                OutlinedTextField(
+                    value = customPlaceAddress,
+                    onValueChange = { customPlaceAddress = it },
+                    label = { Text("Destination address", color = Color(0xFFB5BAC9)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SettingsAccentTeal,
+                        unfocusedBorderColor = Color(0xFF2C2C3C),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+                OutlinedButton(
+                    onClick = {
+                        audioSettingsViewModel.saveCustomPlace(customPlaceLabel, customPlaceAddress)
+                        customPlaceLabel = ""
+                        customPlaceAddress = ""
+                    },
+                    enabled = customPlaceLabel.isNotBlank() && customPlaceAddress.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Add saved destination" }
+                ) {
+                    Text("Add Destination", color = Color.White)
+                }
+
+                savedPlaces.forEach { place ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = place.label,
+                                color = SettingsAccentTeal,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = place.addressOrQuery,
+                                color = Color(0xFFD5D9E4),
+                                fontSize = 12.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { audioSettingsViewModel.removeSavedPlace(place.id) },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Remove saved place ${place.label}" }
+                        ) {
+                            Text("Remove", color = Color.White, fontSize = 12.sp)
                         }
                     }
                 }

@@ -466,11 +466,15 @@ class Stage2HAccessibilityTest {
         override fun setEngineSelection(selection: SpeechEngineSelection) {}
         override fun evaluateRoute(localeTag: String, isNativeVerifiedOffline: Boolean) = lastRouteDecision.value
         override fun refreshConnectivity() = false
-        override fun isSpeechProviderReady(locale: SupportedTtsLocale) = providerReady
+        override fun isSpeechProviderReady(
+            locale: SupportedTtsLocale,
+            autoDetectLanguage: Boolean
+        ) = providerReady
         override suspend fun recognizeSingleUtterance(
             locale: SupportedTtsLocale,
             outputWavFile: File,
-            onCaptureStarted: () -> Unit
+            onCaptureStarted: () -> Unit,
+            autoDetectLanguage: Boolean
         ): Result<HybridSpeechResult> {
             onCaptureStarted()
             onCaptureHook?.invoke()

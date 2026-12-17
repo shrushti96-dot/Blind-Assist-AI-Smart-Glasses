@@ -34,7 +34,7 @@ class UnintegratedWakeWordEngine @Inject constructor() : WakeWordEngine {
     private val _state = MutableStateFlow(WakeWordState.UNAVAILABLE_NOT_INTEGRATED)
     override val state: StateFlow<WakeWordState> = _state.asStateFlow()
     override val capabilityDescription: String =
-        "Low-power wake word is not integrated yet. Android 16 requires foreground user-initiated microphone access with visible status."
+        "Hands-free 'Hey Neuro' wake word is pending dedicated low-power keyword-spotting integration. Android 16 restricts silent background RECORD_AUDIO capture and full Whisper cannot poll continuously inside the 8 GB thermal/CPU budget; use the circular AI Assistant button or glasses media button."
 
     override fun startForegroundWakeWord(): Result<Unit> {
         return Result.failure(

@@ -46,6 +46,8 @@ data class DashboardUiState(
     val batteryLabel: String = "Unavailable",
     val aiEngineLabel: String = "Not configured",
     val selectedLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN,
+    val autoDetectLanguage: Boolean = true,
+    val detectedLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN,
     val assistantStatus: NormalAssistantStatus = NormalAssistantStatus.ASSISTANT_READY,
     val modeStatus: NormalAssistantStatus = NormalAssistantStatus.OFFLINE_MODE,
     val needsOneTimeOfflineSetup: Boolean = false,
@@ -71,6 +73,8 @@ data class DashboardUiState(
             latencyMs: Long?,
             isCloudAiConfigured: Boolean,
             selectedLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN,
+            autoDetectLanguage: Boolean = true,
+            detectedLocale: SupportedTtsLocale = selectedLocale,
             sceneState: SceneDescriptionState = SceneDescriptionState.Idle,
             isOnline: Boolean = false,
             isOfflineModelVerified: Boolean = false,
@@ -145,6 +149,8 @@ data class DashboardUiState(
                 batteryLabel = "Unavailable",
                 aiEngineLabel = aiLabel,
                 selectedLocale = selectedLocale,
+                autoDetectLanguage = autoDetectLanguage,
+                detectedLocale = detectedLocale,
                 assistantStatus = assistantStatus,
                 modeStatus = modeStatus,
                 needsOneTimeOfflineSetup = needsSetup,
@@ -207,9 +213,17 @@ class DashboardViewModel @Inject constructor(
         _sceneState,
         ttsPreferencesRepository.preferences,
         whisperModelManager.modelState,
-        speechRecognitionManager.isInternetConnected
-    ) { scene, prefs, modelState, isOnline ->
-        AssistantConfigSnapshot(scene, prefs.preferredLocale, modelState, isOnline)
+        speechRecognitionManager.isInternetConnected,
+        assistantSessionStateMachine.lastDetectedLocale
+    ) { scene, prefs, modelState, isOnline, detectedLocale ->
+        AssistantConfigSnapshot(
+            sceneState = scene,
+            locale = prefs.preferredLocale,
+            autoDetectLanguage = prefs.autoDetectLanguage,
+            detectedLocale = detectedLocale,
+            modelState = modelState,
+            isOnline = isOnline
+        )
     }
 
     private val sessionFlow = combine(
@@ -251,6 +265,8 @@ class DashboardViewModel @Inject constructor(
             latencyMs = cam.latencyMs,
             isCloudAiConfigured = generativeAiRepository.isConfigured,
             selectedLocale = asst.locale,
+            autoDetectLanguage = asst.autoDetectLanguage,
+            detectedLocale = asst.detectedLocale,
             sceneState = asst.sceneState,
             isOnline = asst.isOnline,
             isOfflineModelVerified = modelReady,
@@ -278,6 +294,8 @@ class DashboardViewModel @Inject constructor(
             latencyMs = null,
             isCloudAiConfigured = generativeAiRepository.isConfigured,
             selectedLocale = ttsPreferencesRepository.preferences.value.preferredLocale,
+            autoDetectLanguage = ttsPreferencesRepository.preferences.value.autoDetectLanguage,
+            detectedLocale = assistantSessionStateMachine.lastDetectedLocale.value,
             isOnline = speechRecognitionManager.refreshConnectivity(),
             isOfflineModelVerified = whisperModelManager.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1),
             isSarvamConfigured = BuildConfig.SARVAM_API_KEY.isNotBlank()
@@ -379,8 +397,20 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    fun askAiAssistant(onNavigateToDeviceStatus: () -> Unit = {}) {
-        assistantSessionStateMachine.startOrToggleSession(onNavigateToDeviceStatus)
+    fun askAiAssistant(
+        onNavigateToDeviceStatus: () -> Unit = {},
+        onNavigateToSettings: () -> Unit = {},
+        onNavigateToConfirmSos: () -> Unit = {}
+    ) {
+        assistantSessionStateMachine.startOrToggleSession(
+            onRequestOpenDeviceStatus = onNavigateToDeviceStatus,
+            onRequestOpenSettings = onNavigateToSettings,
+            onRequestConfirmSos = onNavigateToConfirmSos
+        )
+    }
+
+    fun navigateHomeOrGuide() {
+        assistantSessionStateMachine.executeNavigateHomeAction(speakFeedback = true)
     }
 
     fun stopOrCancelAssistant() {
@@ -404,6 +434,8 @@ class DashboardViewModel @Inject constructor(
     private data class AssistantConfigSnapshot(
         val sceneState: SceneDescriptionState,
         val locale: SupportedTtsLocale,
+        val autoDetectLanguage: Boolean,
+        val detectedLocale: SupportedTtsLocale,
         val modelState: WhisperModelState,
         val isOnline: Boolean
     )

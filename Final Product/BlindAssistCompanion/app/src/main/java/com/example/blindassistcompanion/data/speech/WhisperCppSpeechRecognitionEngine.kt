@@ -364,14 +364,16 @@ class WhisperCppSpeechRecognitionEngine constructor(
                     val rtf = latencyMs.toDouble() / audioDurationMs.toDouble()
                     val result = WhisperTranscriptionResult(
                         transcript = outcome.text,
-                        languageCode = language.whisperCode,
+                        languageCode = outcome.detectedLanguageCode ?: language.whisperCode,
                         modelVariant = variant,
                         audioDurationMs = audioDurationMs,
                         inferenceLatencyMs = latencyMs,
                         realTimeFactor = rtf,
                         isColdRun = isCold,
                         processPssKb = mem.pssKb,
-                        processRssKb = mem.rssKb
+                        processRssKb = mem.rssKb,
+                        detectedLanguageCode = outcome.detectedLanguageCode ?: language.whisperCode,
+                        detectionConfidence = null
                     )
                     hasSucceededInferenceForLoadedContext = true
                     _lastResult.value = result

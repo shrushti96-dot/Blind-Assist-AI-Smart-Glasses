@@ -1,27 +1,106 @@
 package com.example.blindassistcompanion.domain.speech
 
+enum class VoiceActionId {
+    ACTIVATE_ASSISTANT,
+    STOP_ASSISTANT,
+    HELP,
+    DESCRIBE_SCENE,
+    DETECT_OBJECTS,
+    ENABLE_OBSTACLE_ALERTS,
+    DISABLE_OBSTACLE_ALERTS,
+    READ_TEXT,
+    IDENTIFY_COLOR,
+    RECOGNIZE_PERSON,
+    NAVIGATE_HOME,
+    NAVIGATE_TO_DESTINATION,
+    CURRENT_LOCATION,
+    DEVICE_STATUS,
+    CHECK_GLASSES,
+    CHECK_CAMERA,
+    BATTERY_STATUS,
+    EMERGENCY_HELP,
+    CONFIRM_EMERGENCY,
+    CANCEL_EMERGENCY,
+    REPEAT_RESPONSE,
+    STOP_AUDIO,
+    OPEN_SETTINGS,
+    SWITCH_LANGUAGE,
+    FREEFORM_QUESTION,
+    UNCERTAIN
+}
+
+data class VoiceActionDescriptor(
+    val actionId: VoiceActionId,
+    val isDeterministicOfflineControl: Boolean,
+    val requiresConfirmation: Boolean,
+    val availabilityNote: String
+)
+
+object VoiceActionRegistry {
+    val entries: Map<VoiceActionId, VoiceActionDescriptor> = mapOf(
+        VoiceActionId.ACTIVATE_ASSISTANT to VoiceActionDescriptor(VoiceActionId.ACTIVATE_ASSISTANT, true, false, "Operational"),
+        VoiceActionId.STOP_ASSISTANT to VoiceActionDescriptor(VoiceActionId.STOP_ASSISTANT, true, false, "Operational"),
+        VoiceActionId.HELP to VoiceActionDescriptor(VoiceActionId.HELP, true, false, "Operational"),
+        VoiceActionId.DESCRIBE_SCENE to VoiceActionDescriptor(VoiceActionId.DESCRIBE_SCENE, false, false, "Requires connected camera; offline visual AI pending"),
+        VoiceActionId.DETECT_OBJECTS to VoiceActionDescriptor(VoiceActionId.DETECT_OBJECTS, false, false, "Pending YOLO camera integration"),
+        VoiceActionId.ENABLE_OBSTACLE_ALERTS to VoiceActionDescriptor(VoiceActionId.ENABLE_OBSTACLE_ALERTS, false, false, "Pending YOLO obstacle detector integration"),
+        VoiceActionId.DISABLE_OBSTACLE_ALERTS to VoiceActionDescriptor(VoiceActionId.DISABLE_OBSTACLE_ALERTS, true, false, "Operational status control"),
+        VoiceActionId.READ_TEXT to VoiceActionDescriptor(VoiceActionId.READ_TEXT, false, false, "Pending offline OCR integration"),
+        VoiceActionId.IDENTIFY_COLOR to VoiceActionDescriptor(VoiceActionId.IDENTIFY_COLOR, false, false, "Pending color analyzer + camera integration"),
+        VoiceActionId.RECOGNIZE_PERSON to VoiceActionDescriptor(VoiceActionId.RECOGNIZE_PERSON, false, false, "Pending MobileFaceNet + camera integration"),
+        VoiceActionId.NAVIGATE_HOME to VoiceActionDescriptor(VoiceActionId.NAVIGATE_HOME, true, false, "Google Maps walking intent with saved Home"),
+        VoiceActionId.NAVIGATE_TO_DESTINATION to VoiceActionDescriptor(VoiceActionId.NAVIGATE_TO_DESTINATION, true, false, "Google Maps walking intent with Saved Places/destination"),
+        VoiceActionId.CURRENT_LOCATION to VoiceActionDescriptor(VoiceActionId.CURRENT_LOCATION, true, false, "Android location availability"),
+        VoiceActionId.DEVICE_STATUS to VoiceActionDescriptor(VoiceActionId.DEVICE_STATUS, true, false, "Operational"),
+        VoiceActionId.CHECK_GLASSES to VoiceActionDescriptor(VoiceActionId.CHECK_GLASSES, true, false, "Operational"),
+        VoiceActionId.CHECK_CAMERA to VoiceActionDescriptor(VoiceActionId.CHECK_CAMERA, true, false, "Operational"),
+        VoiceActionId.BATTERY_STATUS to VoiceActionDescriptor(VoiceActionId.BATTERY_STATUS, true, false, "Honest unavailable telemetry"),
+        VoiceActionId.EMERGENCY_HELP to VoiceActionDescriptor(VoiceActionId.EMERGENCY_HELP, true, true, "Operational with confirmation"),
+        VoiceActionId.CONFIRM_EMERGENCY to VoiceActionDescriptor(VoiceActionId.CONFIRM_EMERGENCY, true, false, "Operational only when SOS confirmation is pending"),
+        VoiceActionId.CANCEL_EMERGENCY to VoiceActionDescriptor(VoiceActionId.CANCEL_EMERGENCY, true, false, "Operational"),
+        VoiceActionId.REPEAT_RESPONSE to VoiceActionDescriptor(VoiceActionId.REPEAT_RESPONSE, true, false, "Operational"),
+        VoiceActionId.STOP_AUDIO to VoiceActionDescriptor(VoiceActionId.STOP_AUDIO, true, false, "Operational"),
+        VoiceActionId.OPEN_SETTINGS to VoiceActionDescriptor(VoiceActionId.OPEN_SETTINGS, true, false, "Operational"),
+        VoiceActionId.SWITCH_LANGUAGE to VoiceActionDescriptor(VoiceActionId.SWITCH_LANGUAGE, true, false, "Operational"),
+        VoiceActionId.FREEFORM_QUESTION to VoiceActionDescriptor(VoiceActionId.FREEFORM_QUESTION, false, false, "Honest camera/AI boundary"),
+        VoiceActionId.UNCERTAIN to VoiceActionDescriptor(VoiceActionId.UNCERTAIN, true, false, "Operational retry recovery")
+    )
+}
+
 sealed interface VoiceCommandIntent {
-    data object ActivateAssistant : VoiceCommandIntent
-    data object StopListening : VoiceCommandIntent
-    data object DescribeSurroundings : VoiceCommandIntent
-    data object ReadText : VoiceCommandIntent
-    data object CheckDeviceStatus : VoiceCommandIntent
-    data object CheckGlasses : VoiceCommandIntent
-    data object CheckCamera : VoiceCommandIntent
-    data object BatteryStatus : VoiceCommandIntent
-    data object RepeatLastResponse : VoiceCommandIntent
-    data object StopSpeaking : VoiceCommandIntent
-    data class EmergencyHelp(val requiresConfirmation: Boolean = true) : VoiceCommandIntent
-    data object CancelEmergency : VoiceCommandIntent
-    data object Help : VoiceCommandIntent
-    data class ChangePreferredLanguage(val targetLocale: SupportedTtsLocale) : VoiceCommandIntent
-    data class FreeformAssistantQuestion(val question: String) : VoiceCommandIntent
-    data class UncertainOrBlocked(val rawTranscript: String, val reason: String) : VoiceCommandIntent
+    val actionId: VoiceActionId
+
+    data object ActivateAssistant : VoiceCommandIntent { override val actionId = VoiceActionId.ACTIVATE_ASSISTANT }
+    data object StopListening : VoiceCommandIntent { override val actionId = VoiceActionId.STOP_ASSISTANT }
+    data object DescribeSurroundings : VoiceCommandIntent { override val actionId = VoiceActionId.DESCRIBE_SCENE }
+    data object DetectObjects : VoiceCommandIntent { override val actionId = VoiceActionId.DETECT_OBJECTS }
+    data object EnableObstacleAlerts : VoiceCommandIntent { override val actionId = VoiceActionId.ENABLE_OBSTACLE_ALERTS }
+    data object DisableObstacleAlerts : VoiceCommandIntent { override val actionId = VoiceActionId.DISABLE_OBSTACLE_ALERTS }
+    data object ReadText : VoiceCommandIntent { override val actionId = VoiceActionId.READ_TEXT }
+    data object IdentifyColor : VoiceCommandIntent { override val actionId = VoiceActionId.IDENTIFY_COLOR }
+    data object RecognizePerson : VoiceCommandIntent { override val actionId = VoiceActionId.RECOGNIZE_PERSON }
+    data object NavigateHome : VoiceCommandIntent { override val actionId = VoiceActionId.NAVIGATE_HOME }
+    data class NavigateToDestination(val destinationQuery: String) : VoiceCommandIntent { override val actionId = VoiceActionId.NAVIGATE_TO_DESTINATION }
+    data object CurrentLocation : VoiceCommandIntent { override val actionId = VoiceActionId.CURRENT_LOCATION }
+    data object CheckDeviceStatus : VoiceCommandIntent { override val actionId = VoiceActionId.DEVICE_STATUS }
+    data object CheckGlasses : VoiceCommandIntent { override val actionId = VoiceActionId.CHECK_GLASSES }
+    data object CheckCamera : VoiceCommandIntent { override val actionId = VoiceActionId.CHECK_CAMERA }
+    data object BatteryStatus : VoiceCommandIntent { override val actionId = VoiceActionId.BATTERY_STATUS }
+    data object RepeatLastResponse : VoiceCommandIntent { override val actionId = VoiceActionId.REPEAT_RESPONSE }
+    data object StopSpeaking : VoiceCommandIntent { override val actionId = VoiceActionId.STOP_AUDIO }
+    data object OpenSettings : VoiceCommandIntent { override val actionId = VoiceActionId.OPEN_SETTINGS }
+    data class EmergencyHelp(val requiresConfirmation: Boolean = true) : VoiceCommandIntent { override val actionId = VoiceActionId.EMERGENCY_HELP }
+    data object ConfirmEmergency : VoiceCommandIntent { override val actionId = VoiceActionId.CONFIRM_EMERGENCY }
+    data object CancelEmergency : VoiceCommandIntent { override val actionId = VoiceActionId.CANCEL_EMERGENCY }
+    data object Help : VoiceCommandIntent { override val actionId = VoiceActionId.HELP }
+    data class ChangePreferredLanguage(val targetLocale: SupportedTtsLocale) : VoiceCommandIntent { override val actionId = VoiceActionId.SWITCH_LANGUAGE }
+    data class FreeformAssistantQuestion(val question: String) : VoiceCommandIntent { override val actionId = VoiceActionId.FREEFORM_QUESTION }
+    data class UncertainOrBlocked(val rawTranscript: String, val reason: String) : VoiceCommandIntent { override val actionId = VoiceActionId.UNCERTAIN }
 }
 
 /**
  * Deterministic voice command router independent of generative AI.
- * Strictly guards emergency intents against ambiguous, negated, or non-Devanagari hallucinated transcripts.
+ * Supports English, Hindi, Marathi, and common code-mixed phrasings without relying on exact sentence matches.
  */
 object VoiceCommandRouter {
 
@@ -30,19 +109,21 @@ object VoiceCommandRouter {
 
     private val emergencyNegations = listOf(
         "cancel", "stop", "no ", "not ", "don't", "dont", "false", "mistake",
-        "रद्द", "बंद", "नहीं", "मत", "नको", "चूक"
+        "रद्द", "बंद", "नहीं", "मत", "नको", "चूक", "nahi", "band"
     )
 
     fun route(
         transcript: String,
         selectedLocale: SupportedTtsLocale,
-        fromOfflineWhisper: Boolean = false
+        fromOfflineWhisper: Boolean = false,
+        enforceStrictDevanagari: Boolean = fromOfflineWhisper,
+        pendingEmergencyConfirmation: Boolean = false
     ): VoiceCommandIntent {
         val trimmed = transcript.trim()
         val validation = SpeechTranscriptValidator.validateForLocale(
             transcript = trimmed,
             locale = selectedLocale,
-            requireDevanagariScript = fromOfflineWhisper
+            requireDevanagariScript = enforceStrictDevanagari
         )
         if (validation.isFailure) {
             val err = validation.exceptionOrNull()
@@ -59,15 +140,24 @@ object VoiceCommandRouter {
                 normalized,
                 "cancel emergency", "cancel sos", "stop emergency", "false alarm",
                 "इमरजेंसी रद्द", "एसओएस रद्द", "मदद रद्द", "आणीबाणी रद्द"
-            )
+            ) || (pendingEmergencyConfirmation && matchesAny(normalized, "cancel", "no", "stop", "नहीं", "रद्द", "नको"))
         ) {
             return VoiceCommandIntent.CancelEmergency
+        }
+
+        if (pendingEmergencyConfirmation && matchesAny(
+                normalized,
+                "confirm emergency", "confirm sos", "yes send", "yes confirm", "send sos",
+                "हाँ भेजो", "पुष्टि करो", "एसओएस भेजो", "होय पाठवा", "confirm"
+            )
+        ) {
+            return VoiceCommandIntent.ConfirmEmergency
         }
 
         if (matchesAny(
                 normalized,
                 "stop speaking", "be quiet", "mute", "shut up", "stop talking", "stop audio",
-                "बोलना बंद", "चुप", "रुकें", "आवाज बंद", "थांबा", "बोलणे थांबवा"
+                "बोलना बंद", "चुप", "रुकें", "आवाज बंद", "थांबा", "बोलणे थांबवा", "awaz band"
             )
         ) {
             return VoiceCommandIntent.StopSpeaking
@@ -102,7 +192,7 @@ object VoiceCommandRouter {
         if (matchesAny(
                 normalized,
                 "switch to hindi", "change language to hindi", "hindi language", "speak hindi",
-                "हिंदी भाषा", "हिन्दी भाषा", "हिंदी में बात", "हिंदी सुरू करा"
+                "हिंदी भाषा", "हिन्दी भाषा", "हिंदी में बात", "हिंदी सुरू करा", "hindi me"
             )
         ) {
             return VoiceCommandIntent.ChangePreferredLanguage(SupportedTtsLocale.HI_IN)
@@ -110,7 +200,7 @@ object VoiceCommandRouter {
         if (matchesAny(
                 normalized,
                 "switch to marathi", "change language to marathi", "marathi language", "speak marathi",
-                "मराठी भाषा", "मराठी में बात", "मराठी सुरू करा"
+                "मराठी भाषा", "मराठी में बात", "मराठी सुरू करा", "marathi madhe"
             )
         ) {
             return VoiceCommandIntent.ChangePreferredLanguage(SupportedTtsLocale.MR_IN)
@@ -124,7 +214,7 @@ object VoiceCommandRouter {
             return VoiceCommandIntent.ChangePreferredLanguage(SupportedTtsLocale.EN_IN)
         }
 
-        // 4. Assistive feature commands
+        // 4. Repeat & Settings
         if (matchesAny(
                 normalized,
                 "repeat that", "repeat last response", "repeat", "say again", "say that again", "pardon",
@@ -136,10 +226,80 @@ object VoiceCommandRouter {
 
         if (matchesAny(
                 normalized,
+                "open settings", "go to settings", "settings", "preferences",
+                "सेटिंग्स खोलो", "सेटिंग्ज उघडा", "सेटिंग्स", "सेटिंग्ज"
+            )
+        ) {
+            return VoiceCommandIntent.OpenSettings
+        }
+
+        // 5. Navigation & Location
+        if (matchesAny(
+                normalized,
+                "navigate home", "take me home", "go home", "directions home", "route home", "walk home",
+                "घर चलो", "घर जाना है", "घर नेविगेट", "घरी जायचे", "घरी चला", "ghar jana", "ghari jayche"
+            )
+        ) {
+            return VoiceCommandIntent.NavigateHome
+        }
+
+        extractNavigationDestination(normalized)?.let { dest ->
+            return VoiceCommandIntent.NavigateToDestination(dest)
+        }
+
+        if (matchesAny(
+                normalized,
+                "current location", "where am i", "my location", "what is my location",
+                "मैं कहाँ हूँ", "मेरी लोकेशन", "लोकेशन बताओ", "मी कुठे आहे", "माझे ठिकाण"
+            )
+        ) {
+            return VoiceCommandIntent.CurrentLocation
+        }
+
+        // 6. Camera / Vision / Safety intents (including code-mixed keyword combinations)
+        if (containsStemGroup(normalized, listOf("disable", "turn off", "stop", "बंद"), listOf("obstacle", "बाधा", "अडथळा"))) {
+            return VoiceCommandIntent.DisableObstacleAlerts
+        }
+
+        if (containsStemGroup(normalized, listOf("enable", "start", "turn on", "activate", "चालू", "सुरू"), listOf("obstacle", "बाधा", "अडथळा")) ||
+            matchesAny(normalized, "obstacle alerts", "obstacle detection", "बाधा चेतावनी", "अडथळा सूचना")
+        ) {
+            return VoiceCommandIntent.EnableObstacleAlerts
+        }
+
+        if (matchesAny(
+                normalized,
+                "detect objects", "identify objects", "scan objects", "what objects",
+                "वस्तु पहचानो", "चीजें बताओ", "वस्तू ओळखा", "object detect"
+            )
+        ) {
+            return VoiceCommandIntent.DetectObjects
+        }
+
+        if (matchesAny(
+                normalized,
+                "identify color", "identify colour", "what color", "what colour", "which color",
+                "रंग बताओ", "कौन सा रंग", "रंग कोणता", "रंग सांगा", "color kya"
+            )
+        ) {
+            return VoiceCommandIntent.IdentifyColor
+        }
+
+        if (matchesAny(
+                normalized,
+                "recognize person", "identify person", "who is this", "who is there", "who is in front",
+                "व्यक्ति पहचानो", "सामने कौन है", "हा कोण आहे", "कोण आहे", "kaun hai"
+            )
+        ) {
+            return VoiceCommandIntent.RecognizePerson
+        }
+
+        if (matchesAny(
+                normalized,
                 "describe surroundings", "describe scene", "what is around me", "around me",
                 "what's in front of me", "what is in front of me",
                 "आसपास क्या है", "मेरे सामने क्या है", "सामने क्या है",
-                "माझ्यासमोर काय आहे", "समोर काय आहे", "आजूबाजूला काय आहे"
+                "माझ्यासमोर काय आहे", "समोर काय आहे", "आजूबाजूला काय आहे", "samne kya hai"
             )
         ) {
             return VoiceCommandIntent.DescribeSurroundings
@@ -163,20 +323,20 @@ object VoiceCommandRouter {
             return VoiceCommandIntent.BatteryStatus
         }
 
-        if (matchesAny(
+        if (containsStemGroup(
                 normalized,
-                "check glasses", "glasses status", "are glasses connected", "bluetooth glasses",
-                "चश्मा चेक", "चश्मा स्टेटस", "चष्मा स्थिती"
-            )
+                listOf("glasses", "headset", "चश्मे", "चश्मा", "चष्मा", "चष्म्या", "chashme", "chashma"),
+                listOf("status", "connected", "check", "स्थिति", "हाल", "स्थिती", "कनेक्ट", "sthiti", "condition")
+            ) || matchesAny(normalized, "check glasses", "glasses status", "bluetooth glasses")
         ) {
             return VoiceCommandIntent.CheckGlasses
         }
 
-        if (matchesAny(
+        if (containsStemGroup(
                 normalized,
-                "check camera", "camera status", "is camera connected",
-                "कैमरा चेक", "कैमरा स्टेटस", "कॅमेरा स्थिती"
-            )
+                listOf("camera", "कैमरा", "कैमरे", "कॅमेरा", "कॅमेऱ्या"),
+                listOf("status", "connected", "check", "स्थिति", "स्थिती", "कनेक्ट", "sthiti")
+            ) || matchesAny(normalized, "check camera", "camera status")
         ) {
             return VoiceCommandIntent.CheckCamera
         }
@@ -184,7 +344,7 @@ object VoiceCommandRouter {
         if (matchesAny(
                 normalized,
                 "device status", "connection status", "check status",
-                "डिवाइस स्टेटस", "उपकरण स्थिती"
+                "डिवाइस स्टेटस", "डिवाइस स्थिति", "उपकरण स्थिती"
             )
         ) {
             return VoiceCommandIntent.CheckDeviceStatus
@@ -209,6 +369,29 @@ object VoiceCommandRouter {
         }
 
         return VoiceCommandIntent.FreeformAssistantQuestion(trimmed)
+    }
+
+    private fun extractNavigationDestination(normalized: String): String? {
+        val prefixes = listOf(
+            "navigate to ", "directions to ", "take me to ", "route to ", "walk to ", "go to "
+        )
+        for (prefix in prefixes) {
+            if (normalized.startsWith(prefix)) {
+                val remainder = normalized.removePrefix(prefix).trim()
+                if (remainder.isNotBlank() && remainder != "home" && remainder != "settings") {
+                    return remainder
+                }
+            }
+        }
+        return null
+    }
+
+    private fun containsStemGroup(
+        normalized: String,
+        groupA: List<String>,
+        groupB: List<String>
+    ): Boolean {
+        return groupA.any { normalized.contains(it) } && groupB.any { normalized.contains(it) }
     }
 
     private fun normalize(text: String): String {

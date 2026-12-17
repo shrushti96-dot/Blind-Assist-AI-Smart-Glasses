@@ -6,6 +6,7 @@ enum class WhisperSpeechLanguage(
     val displayName: String,
     val expectsDevanagari: Boolean
 ) {
+    AUTO("auto", "auto", "Automatic", expectsDevanagari = false),
     EN("en", "en-IN", "English", expectsDevanagari = false),
     HI("hi", "hi-IN", "Hindi (हिन्दी)", expectsDevanagari = true),
     MR("mr", "mr-IN", "Marathi (मराठी)", expectsDevanagari = true);
@@ -14,6 +15,7 @@ enum class WhisperSpeechLanguage(
         fun fromLocaleTag(localeTag: String): WhisperSpeechLanguage {
             val normalized = localeTag.trim().lowercase()
             return when {
+                normalized == "auto" || normalized == "unknown" || normalized.isBlank() -> AUTO
                 normalized.startsWith("hi") -> HI
                 normalized.startsWith("mr") -> MR
                 else -> EN
@@ -106,5 +108,7 @@ data class WhisperTranscriptionResult(
     val realTimeFactor: Double,
     val isColdRun: Boolean,
     val processPssKb: Long? = null,
-    val processRssKb: Long? = null
+    val processRssKb: Long? = null,
+    val detectedLanguageCode: String? = null,
+    val detectionConfidence: Float? = null
 )

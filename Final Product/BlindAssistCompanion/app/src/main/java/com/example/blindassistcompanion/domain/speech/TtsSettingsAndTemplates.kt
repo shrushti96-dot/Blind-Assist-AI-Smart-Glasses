@@ -12,8 +12,63 @@ enum class SupportedTtsLocale(val tag: String, val displayName: String) {
     }
 }
 
+data class LanguageSupportProfile(
+    val localeTag: String,
+    val languageCode: String,
+    val displayName: String,
+    val offlineTtsVerified: Boolean,
+    val offlineRecognitionStatus: String,
+    val onlineRecognitionStatus: String
+) {
+    val isFullyVerifiedOffline: Boolean
+        get() = offlineTtsVerified && offlineRecognitionStatus == "Verified"
+}
+
+object ExtensibleLanguageRegistry {
+    val supportedProfiles: List<LanguageSupportProfile> = listOf(
+        LanguageSupportProfile(
+            localeTag = SupportedTtsLocale.EN_IN.tag,
+            languageCode = "en",
+            displayName = SupportedTtsLocale.EN_IN.displayName,
+            offlineTtsVerified = true,
+            offlineRecognitionStatus = "Verified",
+            onlineRecognitionStatus = "Supported via Sarvam when key configured"
+        ),
+        LanguageSupportProfile(
+            localeTag = SupportedTtsLocale.HI_IN.tag,
+            languageCode = "hi",
+            displayName = SupportedTtsLocale.HI_IN.displayName,
+            offlineTtsVerified = true,
+            offlineRecognitionStatus = "Experimental (Whisper Tiny Q5_1)",
+            onlineRecognitionStatus = "Supported via Sarvam when key configured"
+        ),
+        LanguageSupportProfile(
+            localeTag = SupportedTtsLocale.MR_IN.tag,
+            languageCode = "mr",
+            displayName = SupportedTtsLocale.MR_IN.displayName,
+            offlineTtsVerified = true,
+            offlineRecognitionStatus = "Experimental (Whisper Tiny Q5_1)",
+            onlineRecognitionStatus = "Supported via Sarvam when key configured"
+        )
+    )
+
+    fun resolveBcp47ToTtsLocale(
+        languageCodeOrTag: String?,
+        fallback: SupportedTtsLocale = SupportedTtsLocale.EN_IN
+    ): SupportedTtsLocale {
+        val code = languageCodeOrTag?.trim()?.lowercase().orEmpty()
+        return when {
+            code.startsWith("hi") -> SupportedTtsLocale.HI_IN
+            code.startsWith("mr") -> SupportedTtsLocale.MR_IN
+            code.startsWith("en") -> SupportedTtsLocale.EN_IN
+            else -> fallback
+        }
+    }
+}
+
 data class TtsPreferences(
     val preferredLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN,
+    val autoDetectLanguage: Boolean = true,
     val speechRate: Float = 1.0f,
     val pitch: Float = 1.0f
 ) {

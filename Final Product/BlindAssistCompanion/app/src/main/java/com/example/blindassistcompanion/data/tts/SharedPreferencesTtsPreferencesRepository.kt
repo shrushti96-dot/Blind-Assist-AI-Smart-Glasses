@@ -19,6 +19,7 @@ class SharedPreferencesTtsPreferencesRepository @Inject constructor(
     companion object {
         private const val PREFS_NAME = "neuroedge_tts_preferences"
         private const val KEY_LOCALE = "preferred_locale"
+        private const val KEY_AUTO_DETECT_LANGUAGE = "auto_detect_language"
         private const val KEY_RATE = "speech_rate"
         private const val KEY_PITCH = "pitch"
     }
@@ -30,10 +31,12 @@ class SharedPreferencesTtsPreferencesRepository @Inject constructor(
 
     private fun loadFromDisk(): TtsPreferences {
         val localeTag = prefs.getString(KEY_LOCALE, SupportedTtsLocale.EN_IN.tag)
+        val autoDetect = prefs.getBoolean(KEY_AUTO_DETECT_LANGUAGE, true)
         val rate = prefs.getFloat(KEY_RATE, 1.0f)
         val pitch = prefs.getFloat(KEY_PITCH, 1.0f)
         return TtsPreferences(
             preferredLocale = SupportedTtsLocale.fromTag(localeTag),
+            autoDetectLanguage = autoDetect,
             speechRate = rate,
             pitch = pitch
         ).normalized()
@@ -42,6 +45,11 @@ class SharedPreferencesTtsPreferencesRepository @Inject constructor(
     override fun setPreferredLocale(locale: SupportedTtsLocale) {
         prefs.edit().putString(KEY_LOCALE, locale.tag).apply()
         _preferences.value = _preferences.value.copy(preferredLocale = locale).normalized()
+    }
+
+    override fun setAutoDetectLanguage(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DETECT_LANGUAGE, enabled).apply()
+        _preferences.value = _preferences.value.copy(autoDetectLanguage = enabled).normalized()
     }
 
     override fun setSpeechRate(rate: Float) {

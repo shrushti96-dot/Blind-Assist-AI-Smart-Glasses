@@ -27,8 +27,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.MonitorHeart
+import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.PhoneInTalk
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Settings
@@ -122,7 +123,11 @@ fun DashboardScreen(
     ) { permissions ->
         val recordAudioGranted = permissions[Manifest.permission.RECORD_AUDIO] ?: false
         if (recordAudioGranted) {
-            viewModel.askAiAssistant(onNavigateToDeviceStatus)
+            viewModel.askAiAssistant(
+                onNavigateToDeviceStatus = onNavigateToDeviceStatus,
+                onNavigateToSettings = onNavigateToSettings,
+                onNavigateToConfirmSos = { onNavigateToSos(true) }
+            )
         }
     }
 
@@ -179,8 +184,8 @@ fun DashboardScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 // 1 & 2. Title + Subtitle
                 Column(
@@ -191,25 +196,27 @@ fun DashboardScreen(
                     Text(
                         text = "NeuroEdge",
                         color = Color.White,
-                        fontSize = 24.sp,
+                        fontSize = 23.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "Assistive Companion V2",
                         color = AssistiveTealAccent,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Normal,
-                        modifier = Modifier.padding(top = 2.dp)
+                        modifier = Modifier.padding(top = 1.dp)
                     )
                 }
 
-                // 3. Compact English / हिंदी / मराठी Selector
-                CompactLanguageSelectorRow(
-                    selectedLocale = uiState.selectedLocale,
-                    onSelectLocale = viewModel::setPreferredLanguage
+                // 3. Compact Automatic Language Status Indicator (manual fallback inside Settings)
+                CompactAutoLanguageBadge(
+                    autoDetectEnabled = uiState.autoDetectLanguage,
+                    detectedLocale = uiState.detectedLocale,
+                    fallbackLocale = uiState.selectedLocale,
+                    onClick = onNavigateToSettings
                 )
 
-                // 4. Compact Glasses & Camera Connection Card
+                // 4. Compact Glasses & Camera Connection Card (opens Device Status)
                 CompactDeviceConnectionCard(
                     glassesLabel = if (uiState.isGlassesConnected) "Connected" else "Disconnected",
                     glassesConnected = uiState.isGlassesConnected,
@@ -219,7 +226,7 @@ fun DashboardScreen(
                     onClick = onNavigateToDeviceStatus
                 )
 
-                // Contextual Voice SOS Confirmation (only shown when triggered via voice command)
+                // Contextual Voice SOS Confirmation
                 if (uiState.pendingEmergencyConfirmation) {
                     VoiceEmergencyConfirmationBanner(
                         onConfirmSos = {
@@ -230,18 +237,18 @@ fun DashboardScreen(
                     )
                 }
 
-                // 5, 6, 7. Status + Large Circular AI Assistant Mic Button + Short Instruction
+                // 5, 6, 7. Status + Large Circular AI Assistant Mic Button + Instruction
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = primaryStatusLabel,
                         color = Color.White,
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
@@ -258,11 +265,10 @@ fun DashboardScreen(
                     Text(
                         text = instructionLabel,
                         color = if (isSessionActive) AssistiveTealAccent else AssistiveMutedText,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
 
-                    // Contextual Repeat / Stop Audio controls only when active or after a response
                     if (isSpeaking || (!isSessionActive && !uiState.lastResponseText.isNullOrBlank() &&
                             uiState.sessionState != AssistantSessionState.READY)
                     ) {
@@ -309,10 +315,10 @@ fun DashboardScreen(
                     }
                 }
 
-                // 8. Compact 2 x 2 Feature Grid
+                // 8. Compact 2 x 2 Feature Grid: Obstacle alerts, Read text, Navigation, Settings
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -338,15 +344,15 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CompactGridFeatureCard(
-                            title = "Device status",
-                            accessibilityHint = "Device status. Opens glasses and camera connection screen.",
-                            icon = Icons.Outlined.MonitorHeart,
+                            title = "Navigation",
+                            accessibilityHint = "Navigation. Starts walking directions to saved Home or announces setup.",
+                            icon = Icons.Outlined.NearMe,
                             modifier = Modifier.weight(1f),
-                            onClick = onNavigateToDeviceStatus
+                            onClick = viewModel::navigateHomeOrGuide
                         )
                         CompactGridFeatureCard(
                             title = "Settings",
-                            accessibilityHint = "Settings. Language, emergency contacts, and audio setup.",
+                            accessibilityHint = "Settings. Saved places, language fallback, emergency contacts, and audio setup.",
                             icon = Icons.Outlined.Settings,
                             modifier = Modifier.weight(1f),
                             onClick = onNavigateToSettings
@@ -359,7 +365,7 @@ fun DashboardScreen(
                     onClick = { onNavigateToSos(false) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .semantics {
                             role = Role.Button
                             contentDescription = "Emergency SOS. Opens emergency contacts and alert actions."
@@ -380,12 +386,12 @@ fun DashboardScreen(
                     Text(
                         text = "Emergency SOS",
                         color = Color.White,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
 
-                // 10. Compact Team NeuroEdge Credits Footer (non-interruptive navigation block)
+                // 10. Compact Team NeuroEdge Credits Footer (fully visible on standard viewport)
                 TeamCreditsFooter()
             }
 
@@ -401,50 +407,60 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun CompactLanguageSelectorRow(
-    selectedLocale: SupportedTtsLocale,
-    onSelectLocale: (SupportedTtsLocale) -> Unit
+private fun CompactAutoLanguageBadge(
+    autoDetectEnabled: Boolean,
+    detectedLocale: SupportedTtsLocale,
+    fallbackLocale: SupportedTtsLocale,
+    onClick: () -> Unit
 ) {
-    Row(
+    val activeShort = when (if (autoDetectEnabled) detectedLocale else fallbackLocale) {
+        SupportedTtsLocale.EN_IN -> "English"
+        SupportedTtsLocale.HI_IN -> "हिंदी"
+        SupportedTtsLocale.MR_IN -> "मराठी"
+    }
+    val text = if (autoDetectEnabled) {
+        "Automatic Language · $activeShort"
+    } else {
+        "Manual Language · $activeShort"
+    }
+
+    Box(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+        contentAlignment = Alignment.Center
     ) {
-        SupportedTtsLocale.entries.forEach { locale ->
-            val selected = selectedLocale == locale
-            val label = when (locale) {
-                SupportedTtsLocale.EN_IN -> "English"
-                SupportedTtsLocale.HI_IN -> "हिंदी"
-                SupportedTtsLocale.MR_IN -> "मराठी"
-            }
-            Box(
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .clickable(onClick = onClick)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "$text. Double tap to configure language preference in Settings."
+                },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
                 modifier = Modifier
-                    .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
-                    .padding(horizontal = 4.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(if (selected) AssistiveSecondaryBg else Color.Transparent)
-                    .then(
-                        if (selected) {
-                            Modifier.border(0.75.dp, Color(0xFF3A3D4E), RoundedCornerShape(22.dp))
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .clickable { onSelectLocale(locale) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Language ${locale.displayName}"
-                        stateDescription = if (selected) "Selected" else "Not selected"
-                    },
-                contentAlignment = Alignment.Center
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AssistiveSecondaryBg)
+                    .border(0.75.dp, Color(0xFF3A3D4E), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Icon(
+                    imageVector = Icons.Outlined.Language,
+                    contentDescription = null,
+                    tint = AssistiveTealAccent,
+                    modifier = Modifier.size(16.dp)
+                )
                 Text(
-                    text = label,
-                    color = if (selected) Color.White else Color(0xFFD5D9E4),
-                    fontSize = 14.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1
+                    text = text,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -463,19 +479,19 @@ private fun CompactDeviceConnectionCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, AssistiveCardBorder, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, AssistiveCardBorder, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                contentDescription = "Hardware status. Glasses $glassesLabel. Camera $cameraLabel. Tap for details."
+                contentDescription = "Device status. Glasses $glassesLabel. Camera $cameraLabel. Tap for full status."
             },
         colors = CardDefaults.cardColors(containerColor = AssistiveCardBg),
-        shape = RoundedCornerShape(16.dp)
+        shape = RoundedCornerShape(14.dp)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             if (isSampleTestMode) {
                 Text(
@@ -491,7 +507,7 @@ private fun CompactDeviceConnectionCard(
             ) {
                 GlassesGlyphIcon(
                     tint = AssistiveTealAccent,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
@@ -515,7 +531,7 @@ private fun CompactDeviceConnectionCard(
                     imageVector = Icons.Outlined.PhotoCamera,
                     contentDescription = null,
                     tint = AssistiveTealAccent,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
@@ -596,7 +612,7 @@ private fun CircularAssistantMicButton(
 
     Surface(
         modifier = Modifier
-            .size(124.dp)
+            .size(112.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick)
             .semantics {
@@ -623,13 +639,13 @@ private fun CircularAssistantMicButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = AssistiveOnTealText,
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(28.dp)
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = label,
                 color = AssistiveOnTealText,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
@@ -649,7 +665,7 @@ private fun CompactGridFeatureCard(
 ) {
     Card(
         modifier = modifier
-            .defaultMinSize(minHeight = 82.dp)
+            .defaultMinSize(minHeight = 72.dp)
             .border(1.dp, AssistiveCardBorder, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
@@ -663,7 +679,7 @@ private fun CompactGridFeatureCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 14.dp),
+                .padding(horizontal = 10.dp, vertical = 11.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -671,13 +687,13 @@ private fun CompactGridFeatureCard(
                 imageVector = icon,
                 contentDescription = null,
                 tint = AssistiveTealAccent,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(21.dp)
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = title,
                 color = Color.White,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
@@ -744,17 +760,17 @@ private fun TeamCreditsFooter() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 2.dp)
+            .padding(top = 2.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = "Developed by Team NeuroEdge: Samarth Kale, Shrushti Shinde, Shrikant Kudale."
             },
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         HorizontalDivider(
             color = AssistiveCardBorder,
             thickness = 0.6.dp,
-            modifier = Modifier.padding(bottom = 8.dp)
+            modifier = Modifier.padding(bottom = 5.dp)
         )
         Text(
             text = "Developed by Team NeuroEdge",
@@ -764,21 +780,9 @@ private fun TeamCreditsFooter() {
             textAlign = TextAlign.Center
         )
         Text(
-            text = "Samarth Kale",
+            text = "Samarth Kale  •  Shrushti Shinde  •  Shrikant Kudale",
             color = Color.White,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center
-        )
-        Text(
-            text = "Shrushti Shinde",
-            color = Color.White,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center
-        )
-        Text(
-            text = "Shrikant Kudale",
-            color = Color.White,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             textAlign = TextAlign.Center
         )
     }

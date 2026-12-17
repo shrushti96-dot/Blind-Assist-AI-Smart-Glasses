@@ -8,6 +8,7 @@ interface TtsPreferencesRepository {
     val preferences: StateFlow<TtsPreferences>
 
     fun setPreferredLocale(locale: SupportedTtsLocale)
+    fun setAutoDetectLanguage(enabled: Boolean) {}
     fun setSpeechRate(rate: Float)
     fun setPitch(pitch: Float)
 }
