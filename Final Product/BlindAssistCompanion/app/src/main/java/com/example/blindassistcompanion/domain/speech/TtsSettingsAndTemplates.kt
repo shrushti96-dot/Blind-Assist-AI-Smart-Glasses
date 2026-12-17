@@ -18,38 +18,42 @@ data class LanguageSupportProfile(
     val displayName: String,
     val offlineTtsVerified: Boolean,
     val offlineRecognitionStatus: String,
-    val onlineRecognitionStatus: String
+    val onlineRecognitionStatus: String,
+    val commandRoutingSupported: Boolean = false
 ) {
     val isFullyVerifiedOffline: Boolean
         get() = offlineTtsVerified && offlineRecognitionStatus == "Verified"
 }
 
+/**
+ * Extensible registry covering all 23 Sarvam Saaras v4 BCP-47 languages plus offline/routing capability flags.
+ * Only marks offline TTS or command routing supported where physically verified.
+ */
 object ExtensibleLanguageRegistry {
     val supportedProfiles: List<LanguageSupportProfile> = listOf(
-        LanguageSupportProfile(
-            localeTag = SupportedTtsLocale.EN_IN.tag,
-            languageCode = "en",
-            displayName = SupportedTtsLocale.EN_IN.displayName,
-            offlineTtsVerified = true,
-            offlineRecognitionStatus = "Verified",
-            onlineRecognitionStatus = "Supported via Sarvam when key configured"
-        ),
-        LanguageSupportProfile(
-            localeTag = SupportedTtsLocale.HI_IN.tag,
-            languageCode = "hi",
-            displayName = SupportedTtsLocale.HI_IN.displayName,
-            offlineTtsVerified = true,
-            offlineRecognitionStatus = "Experimental (Whisper Tiny Q5_1)",
-            onlineRecognitionStatus = "Supported via Sarvam when key configured"
-        ),
-        LanguageSupportProfile(
-            localeTag = SupportedTtsLocale.MR_IN.tag,
-            languageCode = "mr",
-            displayName = SupportedTtsLocale.MR_IN.displayName,
-            offlineTtsVerified = true,
-            offlineRecognitionStatus = "Experimental (Whisper Tiny Q5_1)",
-            onlineRecognitionStatus = "Supported via Sarvam when key configured"
-        )
+        LanguageSupportProfile("en-IN", "en", "English (India)", offlineTtsVerified = true, offlineRecognitionStatus = "Verified (Android On-Device / Whisper fallback)", onlineRecognitionStatus = "Sarvam saaras:v4", commandRoutingSupported = true),
+        LanguageSupportProfile("hi-IN", "hi", "Hindi (हिन्दी)", offlineTtsVerified = true, offlineRecognitionStatus = "Experimental (Whisper Tiny Q5_1)", onlineRecognitionStatus = "Sarvam saaras:v4", commandRoutingSupported = true),
+        LanguageSupportProfile("mr-IN", "mr", "Marathi (मराठी)", offlineTtsVerified = true, offlineRecognitionStatus = "Experimental (Whisper Tiny Q5_1)", onlineRecognitionStatus = "Sarvam saaras:v4", commandRoutingSupported = true),
+        LanguageSupportProfile("bn-IN", "bn", "Bengali", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("ta-IN", "ta", "Tamil", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("te-IN", "te", "Telugu", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("kn-IN", "kn", "Kannada", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("ml-IN", "ml", "Malayalam", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("gu-IN", "gu", "Gujarati", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("pa-IN", "pa", "Punjabi", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("od-IN", "od", "Odia", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("as-IN", "as", "Assamese", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("ur-IN", "ur", "Urdu", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("ne-IN", "ne", "Nepali", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("kok-IN", "kok", "Konkani", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("ks-IN", "ks", "Kashmiri", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("sd-IN", "sd", "Sindhi", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("sa-IN", "sa", "Sanskrit", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("sat-IN", "sat", "Santali", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("mni-IN", "mni", "Manipuri", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("brx-IN", "brx", "Bodo", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("mai-IN", "mai", "Maithili", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4"),
+        LanguageSupportProfile("doi-IN", "doi", "Dogri", offlineTtsVerified = false, offlineRecognitionStatus = "Unverified", onlineRecognitionStatus = "Sarvam saaras:v4")
     )
 
     fun resolveBcp47ToTtsLocale(

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import com.example.blindassistcompanion.domain.model.CameraSourceType
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -48,6 +49,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.blindassistcompanion.data.performance.Stage3RuntimeMetrics
+import com.example.blindassistcompanion.domain.vision.GemmaModelInfo
 import com.example.blindassistcompanion.presentation.dashboard.DashboardUiState
 import com.example.blindassistcompanion.presentation.dashboard.DashboardViewModel
 
@@ -63,9 +66,14 @@ fun DeviceStatusScreen(
     onNavigateBack: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val metrics by viewModel.runtimeMetrics.collectAsState()
+    val gemmaInfo by viewModel.gemmaModelInfo.collectAsState()
     DeviceStatusContent(
         uiState = uiState,
+        runtimeMetrics = metrics,
+        gemmaModelInfo = gemmaInfo,
         onToggleSampleMode = viewModel::setSampleTestMode,
+        onSelectCameraSource = viewModel::selectCameraSource,
         onConnectCamera = viewModel::connectCamera,
         onDisconnectCamera = viewModel::disconnectCamera,
         onNavigateToSpeechDiagnostics = onNavigateToSpeechDiagnostics,
@@ -77,7 +85,10 @@ fun DeviceStatusScreen(
 @Composable
 fun DeviceStatusContent(
     uiState: DashboardUiState,
+    runtimeMetrics: Stage3RuntimeMetrics = Stage3RuntimeMetrics(),
+    gemmaModelInfo: GemmaModelInfo = GemmaModelInfo(),
     onToggleSampleMode: (Boolean) -> Unit,
+    onSelectCameraSource: (CameraSourceType) -> Unit = {},
     onConnectCamera: () -> Unit,
     onDisconnectCamera: () -> Unit,
     onNavigateToSpeechDiagnostics: () -> Unit = {},
@@ -156,10 +167,10 @@ fun DeviceStatusContent(
             StatusInfoCard(
                 title = "Camera",
                 status = uiState.cameraStatusLabel,
-                detail = if (uiState.isSampleTestMode) {
-                    "Development sample-image source selected."
-                } else {
-                    "DFRobot ESP32-S3 OV3660 local Wi-Fi transport pending integration."
+                detail = when (uiState.cameraSourceType) {
+                    CameraSourceType.PHONE_CAMERAX -> "Redmi rear CameraX development source active on demand."
+                    CameraSourceType.SAMPLE_IMAGE -> "Development sample-image source selected."
+                    CameraSourceType.ESP32_WIFI -> "DFRobot ESP32-S3 OV3660 local Wi-Fi transport pending Stage 4 integration."
                 }
             )
             StatusInfoCard(
@@ -175,7 +186,17 @@ fun DeviceStatusContent(
             StatusInfoCard(
                 title = "AI Engine",
                 status = uiState.aiEngineLabel,
-                detail = "On-device vision/speech models pending Stage 4–6 benchmarking. Face recognition model pending Stage 5."
+                detail = "Stage 3 Visual AI: Bundled EfficientDet-Lite0 INT8 + ML Kit OCR v2 (Latin & Devanagari) + Gemma-4-E2B-it (${gemmaModelInfo.status.label})."
+            )
+            StatusInfoCard(
+                title = "Stage 3 Memory & Thermal Telemetry",
+                status = "${runtimeMetrics.availPhysicalRamMb} MB free / ${runtimeMetrics.totalPhysicalRamMb} MB · Thermal: ${runtimeMetrics.thermalStatusLabel}",
+                detail = buildString {
+                    appendLine("Active visual engine: ${runtimeMetrics.activeEngineNote}")
+                    appendLine("Process PSS / RSS: ${runtimeMetrics.processPssKb ?: "Unavailable"} KB / ${runtimeMetrics.processRssKb ?: "Unavailable"} KB")
+                    appendLine("Measured Camera / YOLO / OCR: ${runtimeMetrics.cameraCaptureMs ?: "N/A"} ms / ${runtimeMetrics.yoloLatencyMs ?: "N/A"} ms / ${runtimeMetrics.ocrLatencyMs ?: "N/A"} ms")
+                    append("Gemma Init / Infer / E2E: ${runtimeMetrics.gemmaInitMs ?: "N/A"} ms / ${runtimeMetrics.gemmaInferMs ?: "N/A"} ms / ${runtimeMetrics.endToEndMs ?: "N/A"} ms")
+                }
             )
 
             Card(
@@ -189,6 +210,32 @@ fun DeviceStatusContent(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSelectCameraSource(CameraSourceType.PHONE_CAMERAX) },
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "Phone Cam",
+                                color = if (uiState.cameraSourceType == CameraSourceType.PHONE_CAMERAX) Color(0xFF80B8A8) else Color.White,
+                                fontSize = 12.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onSelectCameraSource(CameraSourceType.ESP32_WIFI) },
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "ESP32-S3",
+                                color = if (uiState.cameraSourceType == CameraSourceType.ESP32_WIFI) Color(0xFF80B8A8) else Color.White,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -218,6 +265,32 @@ fun DeviceStatusContent(
                                 uncheckedTrackColor = Color(0xFF2C2C3C)
                             )
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSelectCameraSource(CameraSourceType.PHONE_CAMERAX) },
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "Phone Cam",
+                                color = if (uiState.cameraSourceType == CameraSourceType.PHONE_CAMERAX) Color(0xFF80B8A8) else Color.White,
+                                fontSize = 12.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onSelectCameraSource(CameraSourceType.ESP32_WIFI) },
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = "ESP32-S3",
+                                color = if (uiState.cameraSourceType == CameraSourceType.ESP32_WIFI) Color(0xFF80B8A8) else Color.White,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
 
                     Row(

@@ -3,6 +3,8 @@ package com.example.blindassistcompanion.presentation.dashboard
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.blindassistcompanion.BuildConfig
+import com.example.blindassistcompanion.data.performance.Stage3RuntimeMetrics
+import com.example.blindassistcompanion.data.performance.SystemResourceGovernor
 import com.example.blindassistcompanion.domain.assistant.AssistantSessionState
 import com.example.blindassistcompanion.domain.assistant.AssistantSessionStateMachine
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
@@ -26,6 +28,8 @@ import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
 import com.example.blindassistcompanion.domain.speech.WhisperModelState
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
+import com.example.blindassistcompanion.domain.vision.GemmaModelInfo
+import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -92,10 +96,16 @@ data class DashboardUiState(
             pendingEmergencyConfirmation: Boolean = false
         ): DashboardUiState {
             val cameraLabel = when (connectionState) {
-                is CameraConnectionState.Disconnected -> "Disconnected"
+                is CameraConnectionState.Disconnected -> {
+                    if (sourceType == CameraSourceType.PHONE_CAMERAX) "Phone Camera (Standby)" else "Disconnected"
+                }
                 is CameraConnectionState.Connecting -> "Connecting"
                 is CameraConnectionState.Connected -> {
-                    if (isSampleMode) "Connected (Test Sample)" else "Connected"
+                    when (sourceType) {
+                        CameraSourceType.SAMPLE_IMAGE -> "Connected (Test Sample)"
+                        CameraSourceType.PHONE_CAMERAX -> "Connected (Phone Camera)"
+                        CameraSourceType.ESP32_WIFI -> "Connected"
+                    }
                 }
                 is CameraConnectionState.Error -> "Error: ${connectionState.message}"
             }
@@ -182,8 +192,13 @@ class DashboardViewModel @Inject constructor(
     private val speechRecognitionManager: SpeechRecognitionManager,
     private val assistantSessionStateMachine: AssistantSessionStateMachine,
     private val bluetoothControlHandler: BluetoothControlHandler,
-    private val audioArbitrator: AudioArbitrator
+    private val audioArbitrator: AudioArbitrator,
+    private val offlineVisualAiEngine: OfflineVisualAiEngine,
+    private val resourceGovernor: SystemResourceGovernor
 ) : ViewModel() {
+
+    val runtimeMetrics: StateFlow<Stage3RuntimeMetrics> = resourceGovernor.metrics
+    val gemmaModelInfo: StateFlow<GemmaModelInfo> = offlineVisualAiEngine.modelInfo
 
     private val _sceneState = MutableStateFlow<SceneDescriptionState>(SceneDescriptionState.Idle)
     val sceneState = _sceneState.asStateFlow()
@@ -305,6 +320,8 @@ class DashboardViewModel @Inject constructor(
     fun refreshConnectivityAndModels() {
         speechRecognitionManager.refreshConnectivity()
         whisperModelManager.refreshInstalledModels()
+        offlineVisualAiEngine.refreshModelStatus()
+        resourceGovernor.sampleSystemSnapshot()
         bluetoothControlHandler.refreshConnectedAudioDevices()
         assistantSessionStateMachine.refreshReadiness()
     }
@@ -357,6 +374,15 @@ class DashboardViewModel @Inject constructor(
 
     fun confirmVoiceEmergency() {
         assistantSessionStateMachine.dismissEmergencyConfirmation()
+    }
+
+    fun selectCameraSource(sourceType: CameraSourceType) {
+        viewModelScope.launch {
+            cameraRepository.selectSource(sourceType)
+            if (sourceType != CameraSourceType.ESP32_WIFI) {
+                cameraRepository.connect()
+            }
+        }
     }
 
     fun setSampleTestMode(enabled: Boolean) {

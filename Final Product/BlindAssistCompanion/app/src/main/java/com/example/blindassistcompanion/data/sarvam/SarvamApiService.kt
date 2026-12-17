@@ -34,7 +34,8 @@ data class SarvamTtsResponse(
 @Serializable
 data class SarvamSttResponse(
     val transcript: String,
-    @SerialName("language_code") val languageCode: String? = null
+    @SerialName("language_code") val languageCode: String? = null,
+    @SerialName("language_probability") val languageProbability: Float? = null
 )
 
 // --- Retrofit Interface ---

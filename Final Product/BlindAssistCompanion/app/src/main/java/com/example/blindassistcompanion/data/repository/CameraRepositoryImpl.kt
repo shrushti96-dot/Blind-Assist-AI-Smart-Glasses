@@ -1,6 +1,7 @@
 package com.example.blindassistcompanion.data.repository
 
 import com.example.blindassistcompanion.data.camera.Esp32CameraSourcePlaceholder
+import com.example.blindassistcompanion.data.camera.PhoneCameraSource
 import com.example.blindassistcompanion.data.camera.SampleImageCameraSource
 import com.example.blindassistcompanion.domain.model.CameraConnectionState
 import com.example.blindassistcompanion.domain.model.CameraFrame
@@ -22,44 +23,50 @@ import javax.inject.Singleton
 class CameraRepositoryImpl(
     private val esp32Source: CameraSource,
     private val sampleSource: CameraSource,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val phoneCameraSource: CameraSource? = null,
+    initialSourceType: CameraSourceType = CameraSourceType.ESP32_WIFI
 ) : CameraRepository {
 
     @Inject
     constructor(
         esp32Source: Esp32CameraSourcePlaceholder,
+        phoneCameraSource: PhoneCameraSource,
         sampleSource: SampleImageCameraSource
     ) : this(
         esp32Source = esp32Source,
         sampleSource = sampleSource,
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        phoneCameraSource = phoneCameraSource,
+        initialSourceType = CameraSourceType.PHONE_CAMERAX
     )
 
-    private val _activeSourceType = MutableStateFlow(CameraSourceType.ESP32_WIFI)
+    private val _activeSourceType = MutableStateFlow(initialSourceType)
     override val activeSourceType: StateFlow<CameraSourceType> = _activeSourceType.asStateFlow()
 
-    private val _connectionState = MutableStateFlow(esp32Source.connectionState.value)
+    private val _connectionState = MutableStateFlow(sourceFor(initialSourceType).connectionState.value)
     override val connectionState: StateFlow<CameraConnectionState> = _connectionState.asStateFlow()
 
-    private val _latestFrame = MutableStateFlow(esp32Source.latestFrame.value)
+    private val _latestFrame = MutableStateFlow(sourceFor(initialSourceType).latestFrame.value)
     override val latestFrame: StateFlow<CameraFrame?> = _latestFrame.asStateFlow()
 
-    private val _measuredFps = MutableStateFlow(esp32Source.measuredFps.value)
+    private val _measuredFps = MutableStateFlow(sourceFor(initialSourceType).measuredFps.value)
     override val measuredFps: StateFlow<Float?> = _measuredFps.asStateFlow()
 
-    private val _measuredLatencyMs = MutableStateFlow(esp32Source.measuredLatencyMs.value)
+    private val _measuredLatencyMs = MutableStateFlow(sourceFor(initialSourceType).measuredLatencyMs.value)
     override val measuredLatencyMs: StateFlow<Long?> = _measuredLatencyMs.asStateFlow()
 
-    private val _isSampleMode = MutableStateFlow(false)
+    private val _isSampleMode = MutableStateFlow(initialSourceType == CameraSourceType.SAMPLE_IMAGE)
     override val isSampleMode: StateFlow<Boolean> = _isSampleMode.asStateFlow()
 
     private var observerJobs: List<Job> = emptyList()
 
     init {
-        attachToActiveSource(esp32Source)
+        attachToActiveSource(sourceFor(initialSourceType))
     }
 
     private fun sourceFor(type: CameraSourceType): CameraSource = when (type) {
+        CameraSourceType.PHONE_CAMERAX -> phoneCameraSource ?: esp32Source
         CameraSourceType.ESP32_WIFI -> esp32Source
         CameraSourceType.SAMPLE_IMAGE -> sampleSource
     }

@@ -1,0 +1,315 @@
+package com.example.blindassistcompanion.domain.vision
+
+import com.example.blindassistcompanion.data.performance.SystemResourceGovernor
+import com.example.blindassistcompanion.domain.model.CameraFrame
+import com.example.blindassistcompanion.domain.repository.CameraRepository
+import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
+import com.example.blindassistcompanion.domain.speech.WarningTemplates
+import com.example.blindassistcompanion.domain.speech.WhisperSpeechRecognitionEngine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class VisualPipelineExecutionResult(
+    val spokenText: String,
+    val preferredSpeechLocale: SupportedTtsLocale,
+    val providerSummary: String
+)
+
+/**
+ * Coordinates fresh camera frame capture, single-flight model lifecycle governance (8 GB RAM budget),
+ * and selective routing across LiteRT object detection, ML Kit OCR v2, LocalColorAnalyzer,
+ * offline Gemma-4-E2B-it, and optional Gemini cloud vision.
+ */
+@Singleton
+class VisualPipelineCoordinator @Inject constructor(
+    private val cameraRepository: CameraRepository,
+    private val objectDetector: LocalObjectDetector,
+    private val ocrEngine: OfflineOcrEngine,
+    private val colorAnalyzer: LocalColorAnalyzer,
+    private val gemmaEngine: OfflineVisualAiEngine,
+    private val generativeAiRepository: GenerativeAiRepository,
+    private val whisperEngine: WhisperSpeechRecognitionEngine,
+    private val resourceGovernor: SystemResourceGovernor
+) {
+    private val pipelineMutex = Mutex()
+
+    suspend fun detectObjectsFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
+        pipelineMutex.withLock {
+            val e2eStart = System.nanoTime()
+            val frame = captureFreshFrameOrError(locale)
+                ?: return@withLock VisualPipelineExecutionResult(
+                    spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
+                    preferredSpeechLocale = locale,
+                    providerSummary = "Camera unavailable"
+                )
+            val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+
+            // Unload heavy Gemma before LiteRT detector if resident so 8 GB RAM stays well within budget.
+            if (gemmaEngine.isLoaded) gemmaEngine.unload()
+
+            val detRes = objectDetector.detectObjects(frame.imageBytes)
+            val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+            if (detRes.isFailure) {
+                resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, endToEndMs = e2eMs, note = "YOLO failed")
+                return@withLock VisualPipelineExecutionResult(
+                    spokenText = when (locale) {
+                        SupportedTtsLocale.EN_IN -> "Object detection failed on the captured image."
+                        SupportedTtsLocale.HI_IN -> "ली गई तस्वीर पर वस्तु पहचान असफल रही।"
+                        SupportedTtsLocale.MR_IN -> "घेतलेल्या प्रतिमेवर वस्तू ओळखता आल्या नाहीत."
+                    },
+                    preferredSpeechLocale = locale,
+                    providerSummary = "Object detection error"
+                )
+            }
+
+            val det = detRes.getOrThrow()
+            resourceGovernor.recordMeasurement(
+                cameraCaptureMs = camMs,
+                yoloMs = det.latencyMs,
+                endToEndMs = e2eMs,
+                note = det.modelName
+            )
+            VisualPipelineExecutionResult(
+                spokenText = formatDetections(det.objects, locale),
+                preferredSpeechLocale = locale,
+                providerSummary = "${det.modelName} (${det.latencyMs} ms)"
+            )
+        }
+
+    suspend fun readTextFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
+        pipelineMutex.withLock {
+            val e2eStart = System.nanoTime()
+            val frame = captureFreshFrameOrError(locale)
+                ?: return@withLock VisualPipelineExecutionResult(
+                    spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
+                    preferredSpeechLocale = locale,
+                    providerSummary = "Camera unavailable"
+                )
+            val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+
+            val ocrRes = ocrEngine.recognizeText(frame.imageBytes)
+            val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+            if (ocrRes.isFailure) {
+                resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, endToEndMs = e2eMs, note = "OCR failed")
+                return@withLock VisualPipelineExecutionResult(
+                    spokenText = when (locale) {
+                        SupportedTtsLocale.EN_IN -> "Unable to run offline text recognition on this image."
+                        SupportedTtsLocale.HI_IN -> "इस तस्वीर पर टेक्स्ट पहचान नहीं हो सकी।"
+                        SupportedTtsLocale.MR_IN -> "या प्रतिमेवर मजकूर ओळखता आला नाही."
+                    },
+                    preferredSpeechLocale = locale,
+                    providerSummary = "OCR error"
+                )
+            }
+
+            val ocr = ocrRes.getOrThrow()
+            resourceGovernor.recordMeasurement(
+                cameraCaptureMs = camMs,
+                ocrMs = ocr.latencyMs,
+                endToEndMs = e2eMs,
+                note = "ML Kit OCR v2"
+            )
+
+            if (ocr.fullText.isBlank()) {
+                val emptyReply = if (ocr.isBlurryOrDark) {
+                    when (locale) {
+                        SupportedTtsLocale.EN_IN -> "The image looks blurry or dark. Hold the camera steady in better light and try again."
+                        SupportedTtsLocale.HI_IN -> "तस्वीर धुंधली या अंधेरी दिख रही है। कृपया कैमरा स्थिर रखकर बेहतर रोशनी में फिर कोशिश करें।"
+                        SupportedTtsLocale.MR_IN -> "प्रतिमा अस्पष्ट किंवा अंधुक दिसत आहे. कृपया कॅमेरा स्थिर धरून पुन्हा प्रयत्न करा."
+                    }
+                } else {
+                    when (locale) {
+                        SupportedTtsLocale.EN_IN -> "No readable printed text found."
+                        SupportedTtsLocale.HI_IN -> "सामने कोई पढ़ने योग्य टेक्स्ट नहीं मिला।"
+                        SupportedTtsLocale.MR_IN -> "समोर वाचण्यायोग्य मजकूर आढळला नाही."
+                    }
+                }
+                return@withLock VisualPipelineExecutionResult(emptyReply, locale, "ML Kit OCR (${ocr.latencyMs} ms)")
+            }
+
+            // Preserve verbatim text; select natural TTS voice matching detected script or active locale.
+            val readLocale = when {
+                ocr.containsDevanagari && locale == SupportedTtsLocale.MR_IN -> SupportedTtsLocale.MR_IN
+                ocr.containsDevanagari -> SupportedTtsLocale.HI_IN
+                else -> SupportedTtsLocale.EN_IN
+            }
+            val cleanForSpeech = ocr.fullText.replace('\n', ' ').trim()
+            VisualPipelineExecutionResult(
+                spokenText = cleanForSpeech,
+                preferredSpeechLocale = readLocale,
+                providerSummary = "ML Kit OCR (${ocr.latencyMs} ms)"
+            )
+        }
+
+    suspend fun identifyColorFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
+        pipelineMutex.withLock {
+            val e2eStart = System.nanoTime()
+            val frame = captureFreshFrameOrError(locale)
+                ?: return@withLock VisualPipelineExecutionResult(
+                    spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
+                    preferredSpeechLocale = locale,
+                    providerSummary = "Camera unavailable"
+                )
+            val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+
+            val colorRes = colorAnalyzer.analyzeCenterColor(frame.imageBytes)
+            val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+            if (colorRes.isFailure) {
+                return@withLock VisualPipelineExecutionResult(
+                    spokenText = when (locale) {
+                        SupportedTtsLocale.EN_IN -> "Unable to analyze the color from the camera image."
+                        SupportedTtsLocale.HI_IN -> "कैमरा तस्वीर से रंग पहचाना नहीं जा सका।"
+                        SupportedTtsLocale.MR_IN -> "कॅमेरा प्रतिमेतून रंग ओळखता आला नाही."
+                    },
+                    preferredSpeechLocale = locale,
+                    providerSummary = "Color error"
+                )
+            }
+
+            val c = colorRes.getOrThrow()
+            resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, colorMs = c.latencyMs, endToEndMs = e2eMs, note = "LocalColorAnalyzer")
+            val reply = when (locale) {
+                SupportedTtsLocale.EN_IN -> "The center area appears mostly ${c.englishName}."
+                SupportedTtsLocale.HI_IN -> "बीच का मुख्य रंग ${c.hindiName} दिखता है।"
+                SupportedTtsLocale.MR_IN -> "मध्यातील मुख्य रंग ${c.marathiName} दिसतो."
+            }
+            VisualPipelineExecutionResult(reply, locale, "Local Color Analyzer (${c.latencyMs} ms)")
+        }
+
+    suspend fun answerVisualQuestionFromFreshFrame(
+        userQuestion: String,
+        locale: SupportedTtsLocale,
+        isOnline: Boolean
+    ): VisualPipelineExecutionResult = pipelineMutex.withLock {
+        val e2eStart = System.nanoTime()
+        val frame = captureFreshFrameOrError(locale)
+            ?: return@withLock VisualPipelineExecutionResult(
+                spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
+                preferredSpeechLocale = locale,
+                providerSummary = "Camera unavailable"
+            )
+        val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+
+        // 1. Prefer offline Gemma-4-E2B-it when imported & verified.
+        gemmaEngine.refreshModelStatus()
+        if (gemmaEngine.modelInfo.value.status == GemmaModelStatus.READY) {
+            // Free Whisper & YOLO RAM before loading 2.59 GB multimodal Gemma on 8 GB Redmi.
+            if (whisperEngine.loadedVariant.value != null && !whisperEngine.isTranscribing.value) {
+                whisperEngine.unloadModel()
+            }
+            if (objectDetector.isLoaded) {
+                objectDetector.unload()
+            }
+
+            val englishPrompt = "Answer this question concisely in 1 or 2 plain English sentences for a visually impaired user. " +
+                "State only what is clearly visible. Do not claim exact distance or that any path is safe. Question: \"$userQuestion\""
+            val gemmaRes = gemmaEngine.askVisualQuestion(frame.imageBytes, englishPrompt)
+            if (gemmaRes.isSuccess) {
+                val res = gemmaRes.getOrThrow()
+                val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+                resourceGovernor.recordMeasurement(
+                    cameraCaptureMs = camMs,
+                    gemmaInitMs = res.initLatencyMs,
+                    gemmaInferMs = res.latencyMs,
+                    endToEndMs = e2eMs,
+                    note = res.providerLabel
+                )
+                // Speak factual English output using en-IN TTS (no unvalidated offline translation invented).
+                return@withLock VisualPipelineExecutionResult(
+                    spokenText = res.answerEnglish,
+                    preferredSpeechLocale = SupportedTtsLocale.EN_IN,
+                    providerSummary = "${res.providerLabel} (${res.latencyMs} ms)"
+                )
+            }
+        }
+
+        // 2. Online optional Gemini fallback when configured.
+        if (isOnline && generativeAiRepository.isConfigured) {
+            val langName = when (locale) {
+                SupportedTtsLocale.HI_IN -> "Hindi"
+                SupportedTtsLocale.MR_IN -> "Marathi"
+                SupportedTtsLocale.EN_IN -> "English"
+            }
+            val prompt = """
+                You are an assistive AI for a visually impaired person. Answer concisely in 1 to 2 short sentences in $langName.
+                Only describe visible elements; never claim exact physical distances or that a route is safe.
+                User question: "$userQuestion"
+            """.trimIndent()
+            val geminiRes = generativeAiRepository.askAssistant(frame.imageBytes, prompt)
+            if (geminiRes.isSuccess) {
+                val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+                resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, endToEndMs = e2eMs, note = "Gemini Cloud Vision")
+                return@withLock VisualPipelineExecutionResult(
+                    spokenText = geminiRes.getOrThrow(),
+                    preferredSpeechLocale = locale,
+                    providerSummary = "Gemini Cloud"
+                )
+            }
+        }
+
+        // 3. Honest fallback: report Gemma pending import + offer grounded local object detection findings cleanly.
+        val detRes = objectDetector.detectObjects(frame.imageBytes)
+        val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+        val yoloSummary = detRes.getOrNull()?.let { det ->
+            resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, yoloMs = det.latencyMs, endToEndMs = e2eMs, note = "Gemma missing; YOLO fallback")
+            formatDetections(det.objects, locale)
+        } ?: ""
+
+        val prefix = when (locale) {
+            SupportedTtsLocale.EN_IN -> "Offline Gemma visual model is not imported yet."
+            SupportedTtsLocale.HI_IN -> "ऑफलाइन जेम्मा विजुअल मॉडल अभी इम्पोर्ट नहीं किया गया है।"
+            SupportedTtsLocale.MR_IN -> "ऑफलाइन जेम्मा व्हिज्युअल मॉडेल अद्याप इम्पोर्ट केलेले नाही."
+        }
+        val combined = if (yoloSummary.isNotBlank()) "$prefix $yoloSummary" else prefix
+        VisualPipelineExecutionResult(combined, locale, "Gemma not imported")
+    }
+
+    private suspend fun captureFreshFrameOrError(locale: SupportedTtsLocale): CameraFrame? {
+        val res = cameraRepository.captureLatestFrame()
+        val frame = res.getOrNull() ?: return null
+        return if (frame.imageBytes.isEmpty()) null else frame
+    }
+
+    private fun formatDetections(objects: List<DetectedObject>, locale: SupportedTtsLocale): String {
+        if (objects.isEmpty()) {
+            return when (locale) {
+                SupportedTtsLocale.EN_IN -> "No common objects detected with confidence in this frame."
+                SupportedTtsLocale.HI_IN -> "इस तस्वीर में कोई स्पष्ट वस्तु नहीं मिली।"
+                SupportedTtsLocale.MR_IN -> "या प्रतिमेमध्ये कोणतीही स्पष्ट वस्तू आढळली नाही."
+            }
+        }
+        val top = objects.take(4)
+        return when (locale) {
+            SupportedTtsLocale.EN_IN -> {
+                val items = top.joinToString(", ") { "${it.label} ${it.zone.englishLabel}" }
+                "Detected: $items."
+            }
+            SupportedTtsLocale.HI_IN -> {
+                val items = top.joinToString(", ") {
+                    val zoneHi = when (it.zone) {
+                        HorizontalZone.LEFT -> "बाईं ओर"
+                        HorizontalZone.CENTER -> "सामने बीच में"
+                        HorizontalZone.RIGHT -> "दाईं ओर"
+                    }
+                    "${it.label} $zoneHi"
+                }
+                "पहचानी गई वस्तुएं: $items."
+            }
+            SupportedTtsLocale.MR_IN -> {
+                val items = top.joinToString(", ") {
+                    val zoneMr = when (it.zone) {
+                        HorizontalZone.LEFT -> "डाव्या बाजूला"
+                        HorizontalZone.CENTER -> "समोर मध्ये"
+                        HorizontalZone.RIGHT -> "उजव्या बाजूला"
+                    }
+                    "${it.label} $zoneMr"
+                }
+                "आढळलेल्या वस्तू: $items."
+            }
+        }
+    }
+}

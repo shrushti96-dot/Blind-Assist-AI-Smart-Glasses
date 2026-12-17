@@ -24,6 +24,7 @@ import com.example.blindassistcompanion.domain.speech.VoiceCommandRouter
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
 import com.example.blindassistcompanion.domain.speech.WarningTemplates
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
+import com.example.blindassistcompanion.domain.vision.VisualPipelineCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -153,6 +154,7 @@ class AssistantSessionStateMachine(
     private val bluetoothControlHandler: BluetoothControlHandler?,
     private val navigationCoordinator: NavigationCoordinator? = null,
     private val sosPlatformGateway: SosPlatformGateway? = null,
+    private val visualPipelineCoordinator: VisualPipelineCoordinator? = null,
     defaultConversationMode: Boolean = false
 ) {
     @Inject
@@ -166,7 +168,8 @@ class AssistantSessionStateMachine(
         whisperModelManager: WhisperModelManager,
         bluetoothControlHandler: BluetoothControlHandler,
         navigationCoordinator: NavigationCoordinator,
-        sosPlatformGateway: SosPlatformGateway
+        sosPlatformGateway: SosPlatformGateway,
+        visualPipelineCoordinator: VisualPipelineCoordinator
     ) : this(
         cacheDirProvider = { context.cacheDir },
         speechRecognitionManager = speechRecognitionManager,
@@ -178,6 +181,7 @@ class AssistantSessionStateMachine(
         bluetoothControlHandler = bluetoothControlHandler,
         navigationCoordinator = navigationCoordinator,
         sosPlatformGateway = sosPlatformGateway,
+        visualPipelineCoordinator = visualPipelineCoordinator,
         defaultConversationMode = true
     )
 
@@ -355,10 +359,24 @@ class AssistantSessionStateMachine(
     }
 
     fun announceReadTextAvailability(locale: SupportedTtsLocale = _lastDetectedLocale.value) {
-        val msg = LocalizedAssistiveMessages.readTextNotIntegrated(locale)
-        _lastResponseText.value = msg
-        _statusText.value = msg
-        audioArbitrator.announce(AudioPriority.ASSISTANT_RESPONSE, msg, locale, HapticCue.ATTENTION)
+        val coordinator = visualPipelineCoordinator
+        if (coordinator == null) {
+            val msg = LocalizedAssistiveMessages.readTextNotIntegrated(locale)
+            _lastResponseText.value = msg
+            _statusText.value = msg
+            audioArbitrator.announce(AudioPriority.ASSISTANT_RESPONSE, msg, locale, HapticCue.ATTENTION)
+            return
+        }
+        scope.launch {
+            _state.value = AssistantSessionState.PROCESSING
+            _statusText.value = LocalizedAssistiveMessages.processingDelayed(locale)
+            val result = coordinator.readTextFromFreshFrame(locale)
+            _lastResponseText.value = result.spokenText
+            _statusText.value = result.spokenText
+            _state.value = AssistantSessionState.SPEAKING
+            audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, result.spokenText, result.preferredSpeechLocale)
+            _state.value = AssistantSessionState.READY
+        }
     }
 
     fun executeNavigateHomeAction(speakFeedback: Boolean = true): String {
@@ -384,7 +402,13 @@ class AssistantSessionStateMachine(
             var keepGoing = _conversationMode.value
             var isFollowUp = false
             var consecutiveUncertain = 0
-            var sessionLocale = ttsPreferencesRepository.preferences.value.preferredLocale
+            val initialPrefs = ttsPreferencesRepository.preferences.value
+            // In Automatic Multilingual Mode, do not lock initial session greeting to a stale manual locale like Hindi.
+            var sessionLocale = if (initialPrefs.autoDetectLanguage) {
+                SupportedTtsLocale.EN_IN
+            } else {
+                initialPrefs.preferredLocale
+            }
 
             do {
                 val prefs = ttsPreferencesRepository.preferences.value
@@ -498,6 +522,7 @@ class AssistantSessionStateMachine(
                 )
 
                 var continueSession = _conversationMode.value
+                var responseSpeechLocale = activeLocale
                 val reply: String? = when (intent) {
                     is VoiceCommandIntent.StopListening -> {
                         delayCueJob.cancel()
@@ -556,10 +581,19 @@ class AssistantSessionStateMachine(
                         LocalizedAssistiveMessages.assistantReady(intent.targetLocale)
                     }
                     is VoiceCommandIntent.DescribeSurroundings -> {
-                        handleVisualQuestion(recognized.transcript, activeLocale)
+                        val visualRes = handleVisualQuestionWithLocale(recognized.transcript, activeLocale, isOnline)
+                        responseSpeechLocale = visualRes.second
+                        visualRes.first
                     }
                     is VoiceCommandIntent.DetectObjects -> {
-                        LocalizedAssistiveMessages.detectObjectsNotIntegrated(activeLocale)
+                        val coordinator = visualPipelineCoordinator
+                        if (coordinator != null) {
+                            val det = coordinator.detectObjectsFromFreshFrame(activeLocale)
+                            responseSpeechLocale = det.preferredSpeechLocale
+                            det.spokenText
+                        } else {
+                            LocalizedAssistiveMessages.detectObjectsNotIntegrated(activeLocale)
+                        }
                     }
                     is VoiceCommandIntent.EnableObstacleAlerts -> {
                         LocalizedAssistiveMessages.obstacleDetectorNotOperational(activeLocale)
@@ -572,10 +606,24 @@ class AssistantSessionStateMachine(
                         }
                     }
                     is VoiceCommandIntent.ReadText -> {
-                        LocalizedAssistiveMessages.readTextNotIntegrated(activeLocale)
+                        val coordinator = visualPipelineCoordinator
+                        if (coordinator != null) {
+                            val ocr = coordinator.readTextFromFreshFrame(activeLocale)
+                            responseSpeechLocale = ocr.preferredSpeechLocale
+                            ocr.spokenText
+                        } else {
+                            LocalizedAssistiveMessages.readTextNotIntegrated(activeLocale)
+                        }
                     }
                     is VoiceCommandIntent.IdentifyColor -> {
-                        LocalizedAssistiveMessages.identifyColorNotIntegrated(activeLocale)
+                        val coordinator = visualPipelineCoordinator
+                        if (coordinator != null) {
+                            val color = coordinator.identifyColorFromFreshFrame(activeLocale)
+                            responseSpeechLocale = color.preferredSpeechLocale
+                            color.spokenText
+                        } else {
+                            LocalizedAssistiveMessages.identifyColorNotIntegrated(activeLocale)
+                        }
                     }
                     is VoiceCommandIntent.RecognizePerson -> {
                         LocalizedAssistiveMessages.recognizePersonNotIntegrated(activeLocale)
@@ -654,7 +702,9 @@ class AssistantSessionStateMachine(
                     is VoiceCommandIntent.ActivateAssistant -> LocalizedAssistiveMessages.assistantReady(activeLocale)
                     is VoiceCommandIntent.UncertainOrBlocked -> LocalizedAssistiveMessages.speechNotUnderstood(activeLocale)
                     is VoiceCommandIntent.FreeformAssistantQuestion -> {
-                        handleVisualQuestion(intent.question, activeLocale)
+                        val visualRes = handleVisualQuestionWithLocale(intent.question, activeLocale, isOnline)
+                        responseSpeechLocale = visualRes.second
+                        visualRes.first
                     }
                 }
 
@@ -664,7 +714,7 @@ class AssistantSessionStateMachine(
                     _lastResponseText.value = reply
                     _statusText.value = reply
                     _state.value = AssistantSessionState.SPEAKING
-                    audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, reply, activeLocale)
+                    audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, reply, responseSpeechLocale)
                 }
 
                 keepGoing = continueSession && _conversationMode.value
@@ -713,6 +763,19 @@ class AssistantSessionStateMachine(
             }
             is NavigationLaunchOutcome.LaunchError -> outcome.message
         }
+    }
+
+    private suspend fun handleVisualQuestionWithLocale(
+        question: String,
+        locale: SupportedTtsLocale,
+        isOnline: Boolean
+    ): Pair<String, SupportedTtsLocale> {
+        val coordinator = visualPipelineCoordinator
+        if (coordinator != null) {
+            val res = coordinator.answerVisualQuestionFromFreshFrame(question, locale, isOnline)
+            return res.spokenText to res.preferredSpeechLocale
+        }
+        return handleVisualQuestion(question, locale) to locale
     }
 
     private suspend fun handleVisualQuestion(question: String, locale: SupportedTtsLocale): String {

@@ -15,6 +15,8 @@ if (localPropertiesFile.exists()) {
     localProperties.load(FileInputStream(localPropertiesFile))
 }
 val sarvamApiKey = localProperties.getProperty("SARVAM_API_KEY") ?: ""
+val sarvamProxyUrl = localProperties.getProperty("SARVAM_PROXY_URL") ?: ""
+val sarvamProxyToken = localProperties.getProperty("SARVAM_PROXY_TOKEN") ?: ""
 val geminiApiKey = localProperties.getProperty("GEMINI_API_KEY") ?: ""
 val gitCommitShort = runCatching {
     val process = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
@@ -38,9 +40,11 @@ android {
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "SARVAM_API_KEY", "\"$sarvamApiKey\"")
+        buildConfigField("String", "SARVAM_PROXY_URL", "\"$sarvamProxyUrl\"")
+        buildConfigField("String", "SARVAM_PROXY_TOKEN", "\"$sarvamProxyToken\"")
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
         buildConfigField("String", "BUILD_COMMIT", "\"$gitCommitShort\"")
-        buildConfigField("String", "BUILD_STAGE", "\"Stage 2I\"")
+        buildConfigField("String", "BUILD_STAGE", "\"Stage 3\"")
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -79,6 +83,9 @@ android {
       shaders = false
     }
 
+    androidResources {
+      noCompress += listOf("tflite", "litertlm", "task")
+    }
     packaging {
       jniLibs {
         useLegacyPackaging = false
@@ -146,8 +153,16 @@ dependencies {
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
 
-  // ML Kit Face Detection
+  // ML Kit Face Detection & Bundled Text Recognition v2 (Latin + Devanagari)
   implementation(libs.mlkit.face.detection)
+  implementation(libs.mlkit.text.recognition)
+  implementation(libs.mlkit.text.recognition.devanagari)
+
+  // LiteRT (16KB page-size compatible runtime) & LiteRT-LM for Gemma multimodal inference
+  implementation(libs.litert)
+  implementation(libs.litert.api)
+  implementation(libs.litert.support)
+  implementation(libs.litertlm.android)
 
   // Gemini Generative AI
   implementation(libs.gemini.generativeai)
@@ -169,4 +184,15 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.okhttp.logging)
   implementation(libs.retrofit.kotlinx.serialization)
+}
+
+// litertlm-android:0.20.1 and litert-api:2.4.1 carry Kotlin 2.4.0 metadata;
+// upgrade kotlin-metadata-jvm for annotation processors so Hilt 2.59.2 can inspect them.
+configurations.configureEach {
+    if (name.contains("Processor", ignoreCase = true) ||
+        name.contains("ksp", ignoreCase = true) ||
+        name.contains("hilt", ignoreCase = true)
+    ) {
+        resolutionStrategy.force("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21")
+    }
 }

@@ -123,11 +123,22 @@ fun DashboardScreen(
     ) { permissions ->
         val recordAudioGranted = permissions[Manifest.permission.RECORD_AUDIO] ?: false
         if (recordAudioGranted) {
+            viewModel.refreshConnectivityAndModels()
             viewModel.askAiAssistant(
                 onNavigateToDeviceStatus = onNavigateToDeviceStatus,
                 onNavigateToSettings = onNavigateToSettings,
                 onNavigateToConfirmSos = { onNavigateToSos(true) }
             )
+        }
+    }
+
+    val readTextCameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.announceReadTextStatus()
+        } else {
+            viewModel.announceReadTextStatus()
         }
     }
 
@@ -140,9 +151,13 @@ fun DashboardScreen(
             return
         }
         val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
+            arrayOf(
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.CAMERA,
+                Manifest.permission.BLUETOOTH_CONNECT
+            )
         } else {
-            arrayOf(Manifest.permission.RECORD_AUDIO)
+            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
         }
         permissionsLauncher.launch(perms)
     }
@@ -333,10 +348,10 @@ fun DashboardScreen(
                         )
                         CompactGridFeatureCard(
                             title = "Read text",
-                            accessibilityHint = "Read text. Announces offline text reading availability.",
+                            accessibilityHint = "Read text. Captures fresh camera image and reads visible text offline.",
                             icon = Icons.Rounded.CropFree,
                             modifier = Modifier.weight(1f),
-                            onClick = viewModel::announceReadTextStatus
+                            onClick = { readTextCameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
                         )
                     }
                     Row(

@@ -17,6 +17,9 @@ hilt = "2.59.2"
 ksp = "2.3.9"
 camerax = "1.4.0-beta01"
 mlkitFaceDetection = "16.1.6"
+mlkitTextRecognition = "16.0.1"
+litert = "2.4.1"
+litertLm = "0.20.1"
 gemini = "0.9.0"
 room = "2.7.0-alpha11"
 hiltNavigationCompose = "1.2.0"
@@ -55,6 +58,12 @@ androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.r
 androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 mlkit-face-detection = { module = "com.google.mlkit:face-detection", version.ref = "mlkitFaceDetection" }
+mlkit-text-recognition = { module = "com.google.mlkit:text-recognition", version.ref = "mlkitTextRecognition" }
+mlkit-text-recognition-devanagari = { module = "com.google.mlkit:text-recognition-devanagari", version.ref = "mlkitTextRecognition" }
+litert = { module = "com.google.ai.edge.litert:litert", version.ref = "litert" }
+litert-api = { module = "com.google.ai.edge.litert:litert-api", version.ref = "litert" }
+litert-support = { module = "com.google.ai.edge.litert:litert-support", version.ref = "litert" }
+litertlm-android = { module = "com.google.ai.edge.litertlm:litertlm-android", version.ref = "litertLm" }
 gemini-generativeai = { module = "com.google.ai.client.generativeai:generativeai", version.ref = "gemini" }
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }

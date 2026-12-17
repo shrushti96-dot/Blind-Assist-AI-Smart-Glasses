@@ -49,7 +49,8 @@ class DefaultSpeechRecognitionManager(
     private val sarvamApi: SarvamApiService?,
     private val networkChecker: NetworkConnectivityChecker,
     private val nativeEnglishRecognizer: NativeEnglishRecognizer?,
-    private val sarvamApiKeyProvider: () -> String
+    private val sarvamApiKeyProvider: () -> String,
+    private val sarvamProxyConfiguredProvider: () -> Boolean = { false }
 ) : SpeechRecognitionManager {
 
     @Inject
@@ -67,7 +68,10 @@ class DefaultSpeechRecognitionManager(
         sarvamApi = sarvamApi,
         networkChecker = networkChecker,
         nativeEnglishRecognizer = nativeEnglishRecognizer,
-        sarvamApiKeyProvider = { BuildConfig.SARVAM_API_KEY }
+        sarvamApiKeyProvider = { BuildConfig.SARVAM_API_KEY },
+        sarvamProxyConfiguredProvider = {
+            BuildConfig.SARVAM_PROXY_URL.isNotBlank() && BuildConfig.SARVAM_PROXY_TOKEN.isNotBlank()
+        }
     )
 
     // Lightweight constructor preserving Stage 2F unit tests
@@ -144,9 +148,9 @@ class DefaultSpeechRecognitionManager(
 
     override fun isSpeechProviderReady(locale: SupportedTtsLocale, autoDetectLanguage: Boolean): Boolean {
         val isOnline = refreshConnectivity()
-        val hasSarvamKey = sarvamApiKeyProvider().isNotBlank() && sarvamApi != null
+        val hasSarvamConfigured = (sarvamApiKeyProvider().isNotBlank() || sarvamProxyConfiguredProvider()) && sarvamApi != null
         val canTryOnlineSarvam = isOnline &&
-            hasSarvamKey &&
+            hasSarvamConfigured &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
         val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
             whisperEngine.loadedVariant.value != null
@@ -166,9 +170,9 @@ class DefaultSpeechRecognitionManager(
             ?: return@withContext Result.failure(IllegalStateException("Local PCM recorder is unavailable."))
 
         val isOnline = refreshConnectivity()
-        val hasSarvamKey = sarvamApiKeyProvider().isNotBlank() && sarvamApi != null
+        val hasSarvamConfigured = (sarvamApiKeyProvider().isNotBlank() || sarvamProxyConfiguredProvider()) && sarvamApi != null
         val canTryOnlineSarvam = isOnline &&
-            hasSarvamKey &&
+            hasSarvamConfigured &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
 
         val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
@@ -258,7 +262,7 @@ class DefaultSpeechRecognitionManager(
             return@withContext Result.failure(IllegalStateException("No speech detected. Please speak clearly."))
         }
 
-        // Step 1 (if online + Sarvam configured): try Sarvam STT first
+        // Step 1 (if online + Sarvam/Proxy configured): try Sarvam STT first
         if (canTryOnlineSarvam) {
             val sarvamStart = System.currentTimeMillis()
             val sarvamRes = trySarvamTranscribeDetailed(outputWavFile, locale, autoDetectLanguage)
@@ -269,7 +273,8 @@ class DefaultSpeechRecognitionManager(
                     LanguageDetectionResolver.resolveUtteranceLocale(
                         transcript = stt.transcript,
                         providerDetectedLanguage = stt.languageCode,
-                        previousLocale = locale
+                        previousLocale = locale,
+                        providerConfidence = stt.languageProbability
                     )
                 } else {
                     locale to (stt.languageCode ?: locale.tag)
@@ -279,10 +284,10 @@ class DefaultSpeechRecognitionManager(
                         transcript = stt.transcript,
                         localeTag = resolvedLocale.tag,
                         engineType = SpeechEngineType.SARVAM_ONLINE,
-                        providerLabel = "Sarvam Online",
+                        providerLabel = "Sarvam Online (saaras:v4)",
                         isOnline = true,
                         detectedLanguageCode = detectedCode,
-                        detectionConfidence = null,
+                        detectionConfidence = stt.languageProbability,
                         recognitionLatencyMs = latency
                     )
                 )
@@ -396,8 +401,8 @@ class DefaultSpeechRecognitionManager(
                             )
                         },
                         onFailure = { uncertain ->
-                            val suffix = if (isOnline && !hasSarvamKey) {
-                                " Sarvam online STT key (SARVAM_API_KEY) is not configured."
+                            val suffix = if (isOnline && !hasSarvamConfigured) {
+                                " Sarvam online STT key or proxy URL is not configured."
                             } else {
                                 ""
                             }

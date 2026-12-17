@@ -1,0 +1,142 @@
+package com.example.blindassistcompanion.data.vision
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Log
+import com.example.blindassistcompanion.domain.vision.OcrTextResult
+import com.example.blindassistcompanion.domain.vision.OfflineOcrEngine
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Bundled Google ML Kit Text Recognition v2 engine (Latin + Devanagari).
+ * Works completely offline with zero manual model downloads.
+ */
+@Singleton
+class MlKitOcrEngine @Inject constructor() : OfflineOcrEngine {
+
+    companion object {
+        private const val TAG = "NeuroEdgeOcr"
+        private const val BLUR_VARIANCE_THRESHOLD = 38.0f
+        private const val DARK_LUMINANCE_THRESHOLD = 28.0f
+    }
+
+    private val latinClient by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    private val devanagariClient by lazy {
+        TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+    }
+
+    override suspend fun recognizeText(imageBytes: ByteArray): Result<OcrTextResult> = withContext(Dispatchers.Default) {
+        if (imageBytes.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Empty image bytes"))
+        }
+        try {
+            val startNs = System.nanoTime()
+            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+                ?: return@withContext Result.failure(IllegalArgumentException("Unable to decode image for OCR"))
+
+            val (sharpness, meanLuma) = estimateSharpnessAndLuma(bitmap)
+            val isBlurryOrDark = sharpness < BLUR_VARIANCE_THRESHOLD || meanLuma < DARK_LUMINANCE_THRESHOLD
+
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            val latinRes = latinClient.process(inputImage).await()
+            val devanagariRes = devanagariClient.process(inputImage).await()
+            bitmap.recycle()
+
+            val combinedBlocks = collectRawBlocks(latinRes, fromDevanagari = false) +
+                collectRawBlocks(devanagariRes, fromDevanagari = true)
+
+            val merged = OcrReadingOrderFormatter.mergeAndOrderBlocks(combinedBlocks)
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+
+            Log.d(
+                TAG,
+                "OCR completed in ${elapsedMs}ms chars=${merged.length} blocks=${combinedBlocks.size} sharpness=${sharpness.toInt()} luma=${meanLuma.toInt()}"
+            )
+            Result.success(
+                OcrTextResult(
+                    fullText = merged,
+                    blockCount = combinedBlocks.size,
+                    containsDevanagari = OcrReadingOrderFormatter.containsDevanagari(merged),
+                    containsLatin = OcrReadingOrderFormatter.containsLatin(merged),
+                    isBlurryOrDark = isBlurryOrDark,
+                    sharpnessScore = sharpness,
+                    meanLuminance = meanLuma,
+                    latencyMs = elapsedMs
+                )
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "OCR failed: ${t.localizedMessage}", t)
+            Result.failure(t)
+        }
+    }
+
+    override fun close() {
+        runCatching { latinClient.close() }
+        runCatching { devanagariClient.close() }
+    }
+
+    private fun collectRawBlocks(visionText: Text, fromDevanagari: Boolean): List<RawOcrBlock> {
+        return visionText.textBlocks.flatMap { block ->
+            if (block.lines.isEmpty()) {
+                val rect = block.boundingBox ?: return@flatMap emptyList()
+                listOf(RawOcrBlock(block.text, rect.left, rect.top, rect.right, rect.bottom, fromDevanagari))
+            } else {
+                block.lines.mapNotNull { line ->
+                    val rect = line.boundingBox ?: return@mapNotNull null
+                    RawOcrBlock(line.text, rect.left, rect.top, rect.right, rect.bottom, fromDevanagari)
+                }
+            }
+        }
+    }
+
+    private fun estimateSharpnessAndLuma(bitmap: Bitmap): Pair<Float, Float> {
+        val sampleW = 160
+        val sampleH = 120
+        val small = Bitmap.createScaledBitmap(bitmap, sampleW, sampleH, false)
+        val pixels = IntArray(sampleW * sampleH)
+        small.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
+        small.recycle()
+
+        val luma = FloatArray(pixels.size)
+        var sumLuma = 0f
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val y = 0.299f * r + 0.587f * g + 0.114f * b
+            luma[i] = y
+            sumLuma += y
+        }
+        val meanLuma = sumLuma / luma.size.toFloat()
+
+        // Simple 4-neighbor discrete Laplacian energy for focus estimation
+        var lapSum = 0.0
+        var lapSqSum = 0.0
+        var count = 0
+        for (row in 1 until sampleH - 1) {
+            for (col in 1 until sampleW - 1) {
+                val idx = row * sampleW + col
+                val lap = (4f * luma[idx] - luma[idx - 1] - luma[idx + 1] - luma[idx - sampleW] - luma[idx + sampleW]).toDouble()
+                lapSum += lap
+                lapSqSum += lap * lap
+                count++
+            }
+        }
+        val meanLap = lapSum / count.coerceAtLeast(1)
+        val variance = (lapSqSum / count.coerceAtLeast(1) - meanLap * meanLap).toFloat().coerceAtLeast(0f)
+        return variance to meanLuma
+    }
+}

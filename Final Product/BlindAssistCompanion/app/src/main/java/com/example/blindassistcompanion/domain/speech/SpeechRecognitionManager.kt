@@ -70,7 +70,8 @@ object LanguageDetectionResolver {
     fun resolveUtteranceLocale(
         transcript: String,
         providerDetectedLanguage: String?,
-        previousLocale: SupportedTtsLocale
+        previousLocale: SupportedTtsLocale,
+        providerConfidence: Float? = null
     ): Pair<SupportedTtsLocale, String> {
         val cleaned = transcript.trim()
         val rawCode = providerDetectedLanguage?.trim()?.lowercase().orEmpty()
@@ -84,6 +85,7 @@ object LanguageDetectionResolver {
         }
 
         if (hasDevanagari) {
+            // Never distinguish Hindi vs Marathi solely by Devanagari characters: combine explicit cues & provider ID
             val isMarathiScriptCue = marathiDistinctMarkers.any { cleaned.contains(it) }
             val isHindiScriptCue = hindiDistinctMarkers.any { cleaned.contains(it) }
             val resolved = when {
@@ -101,15 +103,17 @@ object LanguageDetectionResolver {
             return resolved to code
         }
 
-        // Pure or predominantly Latin utterance
+        // Predominantly ASCII/Latin text: do NOT lock to Hindi just from an unconfident Whisper "hi" header!
         if (hasLatinLetters) {
-            // Short ambiguous tokens ("ok", "yes", "stop") keep previous locale if provider didn't explicitly switch
-            if (wordCount <= 1 && rawCode.isBlank()) {
+            if (wordCount <= 1 && rawCode.isBlank() && (cleaned.equals("ok", true) || cleaned.equals("yes", true) || cleaned.equals("no", true))) {
                 return previousLocale to previousLocale.tag
             }
-            if (rawCode.startsWith("hi")) return SupportedTtsLocale.HI_IN to rawCode
-            if (rawCode.startsWith("mr")) return SupportedTtsLocale.MR_IN to rawCode
-            return SupportedTtsLocale.EN_IN to (rawCode.ifBlank { "en" })
+            if ((providerConfidence ?: 0f) >= 0.65f) {
+                if (rawCode.startsWith("hi")) return SupportedTtsLocale.HI_IN to rawCode
+                if (rawCode.startsWith("mr")) return SupportedTtsLocale.MR_IN to rawCode
+            }
+            val code = if (rawCode.startsWith("en") || rawCode.isBlank()) (rawCode.ifBlank { "en" }) else "en"
+            return SupportedTtsLocale.EN_IN to code
         }
 
         return ExtensibleLanguageRegistry.resolveBcp47ToTtsLocale(rawCode, previousLocale) to

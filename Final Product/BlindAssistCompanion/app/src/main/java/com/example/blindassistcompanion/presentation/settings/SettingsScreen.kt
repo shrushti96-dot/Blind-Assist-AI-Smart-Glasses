@@ -1,5 +1,8 @@
 package com.example.blindassistcompanion.presentation.settings
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.example.blindassistcompanion.domain.assistant.AssistantSessionStateMachine
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
@@ -62,8 +66,11 @@ import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
+import com.example.blindassistcompanion.domain.vision.GemmaModelStatus
+import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
 import com.example.blindassistcompanion.presentation.speech.SpeechDiagnosticsViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.launch
 import java.util.Locale
 import javax.inject.Inject
 
@@ -75,14 +82,22 @@ class AssistiveAudioSettingsViewModel @Inject constructor(
     private val audioArbitrator: AudioArbitrator,
     private val bluetoothControlHandler: BluetoothControlHandler,
     private val assistantSessionStateMachine: AssistantSessionStateMachine,
-    private val savedPlacesRepository: SavedPlacesRepository
+    private val savedPlacesRepository: SavedPlacesRepository,
+    private val offlineVisualAiEngine: OfflineVisualAiEngine
 ) : ViewModel() {
     val isBluetoothConnected = audioArbitrator.isBluetoothAudioConnected
     val bluetoothDeviceName = audioArbitrator.bluetoothDeviceName
     val speakerFallbackEnabled = audioArbitrator.speakerFallbackEnabled
     val conversationMode = assistantSessionStateMachine.conversationMode
     val savedPlaces = savedPlacesRepository.savedPlaces
+    val gemmaModelInfo = offlineVisualAiEngine.modelInfo
     val buttonNote = bluetoothControlHandler.buttonCapabilityNote
+
+    fun importGemmaModel(uri: Uri) {
+        viewModelScope.launch {
+            offlineVisualAiEngine.importModelFromUri(uri)
+        }
+    }
 
     fun setSpeakerFallback(enabled: Boolean) {
         audioArbitrator.setSpeakerFallbackEnabled(enabled)
@@ -125,6 +140,13 @@ fun SettingsScreen(
     val speakerFallback by audioSettingsViewModel.speakerFallbackEnabled.collectAsState()
     val conversationMode by audioSettingsViewModel.conversationMode.collectAsState()
     val savedPlaces by audioSettingsViewModel.savedPlaces.collectAsState()
+    val gemmaModelInfo by audioSettingsViewModel.gemmaModelInfo.collectAsState()
+
+    val gemmaPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { audioSettingsViewModel.importGemmaModel(it) }
+    }
 
     val savedHomeText = savedPlaces.firstOrNull { it.isHome }?.addressOrQuery.orEmpty()
     var homeInput by remember(savedHomeText) { mutableStateOf(savedHomeText) }
@@ -572,6 +594,46 @@ fun SettingsScreen(
                     ) {
                         Text("One-time Offline Setup (31 MB)", fontWeight = FontWeight.SemiBold)
                     }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Offline Gemma 4 E2B", color = Color(0xFFB5BAC9), fontSize = 13.sp)
+                    Text(
+                        text = gemmaModelInfo.status.label,
+                        color = if (gemmaModelInfo.status == GemmaModelStatus.READY) SettingsAccentTeal else Color(0xFFFFCC80),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "Model: ${gemmaModelInfo.modelId} (~2.59 GB .litertlm). Import once to enable offline scene Q&A; persists across APK updates.",
+                    color = Color(0xFF9095A6),
+                    fontSize = 12.sp
+                )
+                gemmaModelInfo.errorMessage?.let { err ->
+                    Text(text = err, color = Color(0xFFFF8A80), fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = { gemmaPickerLauncher.launch(arrayOf("*/*")) },
+                    enabled = gemmaModelInfo.status != GemmaModelStatus.VERIFYING,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Import local Gemma 4 E2B litertlm model file" }
+                ) {
+                    Text(
+                        text = when (gemmaModelInfo.status) {
+                            GemmaModelStatus.VERIFYING -> "Verifying SHA-256..."
+                            GemmaModelStatus.READY -> "Re-import Verified Gemma (.litertlm)"
+                            else -> "Import gemma-4-E2B-it.litertlm"
+                        },
+                        color = Color.White
+                    )
                 }
             }
 

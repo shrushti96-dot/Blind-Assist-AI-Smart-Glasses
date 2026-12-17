@@ -1,6 +1,7 @@
 package com.example.blindassistcompanion.domain.model
 
 enum class CameraSourceType {
+    PHONE_CAMERAX,
     ESP32_WIFI,
     SAMPLE_IMAGE
 }
@@ -19,7 +20,8 @@ data class CameraFrame(
     val capturedAtEpochMs: Long?,
     val receivedAtEpochMs: Long,
     val sourceType: CameraSourceType,
-    val isTestSample: Boolean
+    val isTestSample: Boolean,
+    val rotationDegrees: Int = 0
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

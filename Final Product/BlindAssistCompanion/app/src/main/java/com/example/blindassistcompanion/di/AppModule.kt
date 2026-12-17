@@ -33,6 +33,10 @@ import com.example.blindassistcompanion.data.speech.DefaultSpeechRecognitionMana
 import com.example.blindassistcompanion.data.speech.NativeEnglishRecognizer
 import com.example.blindassistcompanion.data.speech.NetworkConnectivityChecker
 import com.example.blindassistcompanion.data.speech.WhisperCppSpeechRecognitionEngine
+import com.example.blindassistcompanion.data.vision.AndroidLocalColorAnalyzer
+import com.example.blindassistcompanion.data.vision.GemmaVisualAiEngine
+import com.example.blindassistcompanion.data.vision.LiteRtObjectDetector
+import com.example.blindassistcompanion.data.vision.MlKitOcrEngine
 import com.example.blindassistcompanion.data.tts.AndroidTtsRepositoryImpl
 import com.example.blindassistcompanion.data.tts.SharedPreferencesTtsPreferencesRepository
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
@@ -55,6 +59,10 @@ import com.example.blindassistcompanion.domain.repository.WhisperModelManager
 import com.example.blindassistcompanion.domain.speech.OfflineSpeechToTextEngine
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.WhisperSpeechRecognitionEngine
+import com.example.blindassistcompanion.domain.vision.LocalColorAnalyzer
+import com.example.blindassistcompanion.domain.vision.LocalObjectDetector
+import com.example.blindassistcompanion.domain.vision.OfflineOcrEngine
+import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Binds
 import dagger.Module
@@ -66,6 +74,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
+import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
 @Module
@@ -109,20 +118,38 @@ object AppModule {
         val json = Json { ignoreUnknownKeys = true }
         val contentType = "application/json".toMediaType()
 
+        val proxyBaseUrl = BuildConfig.SARVAM_PROXY_URL.trim()
+        val useProxy = proxyBaseUrl.startsWith("https://") || proxyBaseUrl.startsWith("http://")
+        val normalizedBaseUrl = if (useProxy) {
+            if (proxyBaseUrl.endsWith("/")) proxyBaseUrl else "$proxyBaseUrl/"
+        } else {
+            "https://api.sarvam.ai/"
+        }
+
         // No HTTP body or header logging so subscription keys and audio payloads are never exposed in logs.
         val client = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val requestBuilder = chain.request().newBuilder()
-                val key = BuildConfig.SARVAM_API_KEY
-                if (key.isNotBlank()) {
-                    requestBuilder.addHeader("api-subscription-key", key)
+                if (useProxy) {
+                    val token = BuildConfig.SARVAM_PROXY_TOKEN.trim()
+                    if (token.isNotBlank()) {
+                        requestBuilder.addHeader("Authorization", "Bearer $token")
+                    }
+                } else {
+                    val key = BuildConfig.SARVAM_API_KEY
+                    if (key.isNotBlank()) {
+                        requestBuilder.addHeader("api-subscription-key", key)
+                    }
                 }
                 chain.proceed(requestBuilder.build())
             }
             .build()
 
         return Retrofit.Builder()
-            .baseUrl("https://api.sarvam.ai/")
+            .baseUrl(normalizedBaseUrl)
             .client(client)
             .addConverterFactory(json.asConverterFactory(contentType))
             .build()
@@ -271,4 +298,28 @@ abstract class RepositoryModule {
     abstract fun bindNavigationCoordinator(
         impl: AndroidNavigationCoordinator
     ): NavigationCoordinator
+
+    @Binds
+    @Singleton
+    abstract fun bindLocalObjectDetector(
+        impl: LiteRtObjectDetector
+    ): LocalObjectDetector
+
+    @Binds
+    @Singleton
+    abstract fun bindOfflineOcrEngine(
+        impl: MlKitOcrEngine
+    ): OfflineOcrEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindLocalColorAnalyzer(
+        impl: AndroidLocalColorAnalyzer
+    ): LocalColorAnalyzer
+
+    @Binds
+    @Singleton
+    abstract fun bindOfflineVisualAiEngine(
+        impl: GemmaVisualAiEngine
+    ): OfflineVisualAiEngine
 }
