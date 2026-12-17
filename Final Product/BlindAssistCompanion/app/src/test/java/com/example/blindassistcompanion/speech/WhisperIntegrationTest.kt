@@ -206,11 +206,11 @@ class WhisperIntegrationTest {
         assertTrue(cancelRes.exceptionOrNull() is InterruptedException)
         assertEquals(WhisperModelLifecycleState.READY, engine.lifecycleState.value)
 
-        // Unload cleanly releases native context
+        // Unload cleanly releases native context and clears stale transcripts
         engine.unloadModel()
         assertTrue(fakeNative.freedHandles.contains(fakeNative.allocatedHandle))
         assertNull(engine.loadedVariant.value)
-        assertNotNull(engine.lastResult.value)
+        assertNull(engine.lastResult.value)
         tempFile.delete()
     }
 

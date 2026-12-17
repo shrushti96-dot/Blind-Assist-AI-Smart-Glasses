@@ -34,6 +34,11 @@ enum class NormalAssistantStatus(val label: String) {
 
 class OfflineSetupRequiredException(message: String) : IllegalStateException(message)
 
+class UncertainRecognitionException(
+    val rawTranscript: String,
+    message: String
+) : IllegalStateException(message)
+
 data class HybridSpeechResult(
     val transcript: String,
     val localeTag: String,
@@ -41,6 +46,40 @@ data class HybridSpeechResult(
     val providerLabel: String,
     val isOnline: Boolean
 )
+
+object SpeechTranscriptValidator {
+    private val nonSpeechRegex = Regex("^\\[.*\\]$|^\\(.*\\)$")
+
+    fun containsDevanagari(text: String): Boolean {
+        return text.any { ch -> ch in '\u0900'..'\u097F' }
+    }
+
+    fun validateForLocale(
+        transcript: String,
+        locale: SupportedTtsLocale,
+        requireDevanagariScript: Boolean
+    ): Result<String> {
+        val cleaned = transcript.trim()
+        if (cleaned.isEmpty() || nonSpeechRegex.matches(cleaned)) {
+            return Result.failure(
+                UncertainRecognitionException(
+                    rawTranscript = cleaned,
+                    message = "Speech was empty or non-verbal."
+                )
+            )
+        }
+        val expectsDevanagari = locale == SupportedTtsLocale.HI_IN || locale == SupportedTtsLocale.MR_IN
+        if (expectsDevanagari && requireDevanagariScript && !containsDevanagari(cleaned)) {
+            return Result.failure(
+                UncertainRecognitionException(
+                    rawTranscript = cleaned,
+                    message = "Offline Whisper did not produce ${locale.displayName} Devanagari script (got \"$cleaned\")."
+                )
+            )
+        }
+        return Result.success(cleaned)
+    }
+}
 
 data class SpeechRouteDecision(
     val localeTag: String,
@@ -134,6 +173,7 @@ interface WhisperSpeechRecognitionEngine : OfflineSpeechToTextEngine {
     suspend fun ensureLoaded(variant: WhisperModelVariant = WhisperModelVariant.TINY_Q5_1): Result<Long>
     suspend fun loadSelectedModel(): Result<Long>
     fun unloadModel()
+    fun clearLastResult() {}
     suspend fun transcribeWavFile(wavFile: File, language: WhisperSpeechLanguage): Result<WhisperTranscriptionResult>
     suspend fun transcribePcm16(
         samples: ShortArray,

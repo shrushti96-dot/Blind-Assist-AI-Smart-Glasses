@@ -71,6 +71,7 @@ import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.RecognitionPhase
 import com.example.blindassistcompanion.domain.speech.SpeechEngineSelection
 import com.example.blindassistcompanion.domain.speech.SpeechEngineStatus
+import com.example.blindassistcompanion.domain.speech.SpeechTranscriptValidator
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
@@ -782,6 +783,17 @@ fun SpeechDiagnosticsScreen(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            val expectedDevanagari = result.languageCode == "hi" || result.languageCode == "mr"
+                            if (expectedDevanagari &&
+                                result.transcript.isNotBlank() &&
+                                !SpeechTranscriptValidator.containsDevanagari(result.transcript)
+                            ) {
+                                Text(
+                                    text = "Accuracy warning: ${result.modelVariant.id} returned Latin script instead of Devanagari for '${result.languageCode}' (quantized Tiny multilingual limitation).",
+                                    color = Color(0xFFFFCC80),
+                                    fontSize = 11.sp
+                                )
+                            }
                             DiagnosticRow(label = "Audio Duration", value = "${result.audioDurationMs} ms")
                             DiagnosticRow(
                                 label = "Inference Latency (${if (result.isColdRun) "Cold" else "Warm"})",

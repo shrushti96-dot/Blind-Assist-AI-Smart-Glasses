@@ -9,6 +9,7 @@ import com.example.blindassistcompanion.domain.repository.WhisperModelManager
 import com.example.blindassistcompanion.domain.speech.OfflineSetupRequiredException
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.UncertainRecognitionException
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -70,6 +71,7 @@ class AiAssistantUseCase(
                 val err = speechResult.exceptionOrNull()
                 val msg = when (err) {
                     is OfflineSetupRequiredException -> localizedSetupMessage(locale)
+                    is UncertainRecognitionException -> localizedUncertainRetryMessage(locale, err.rawTranscript)
                     is InterruptedException -> localizedCancelledMessage(locale)
                     else -> localizedSpeechErrorMessage(locale, err?.message)
                 }
@@ -167,6 +169,15 @@ class AiAssistantUseCase(
         SupportedTtsLocale.HI_IN -> "एक बार का ऑफलाइन स्पीच सेटअप आवश्यक है।"
         SupportedTtsLocale.MR_IN -> "एकदाच ऑफलाइन स्पीच सेटअप आवश्यक आहे."
     }
+
+    private fun localizedUncertainRetryMessage(locale: SupportedTtsLocale, rawTranscript: String): String =
+        when (locale) {
+            SupportedTtsLocale.EN_IN -> "Could not recognize speech clearly. Please tap the mic and try again."
+            SupportedTtsLocale.HI_IN ->
+                "ऑफलाइन हिंदी स्पष्ट रूप से समझ में नहीं आई${if (rawTranscript.isNotBlank()) " (मिला: \"$rawTranscript\")" else ""}। कृपया दोबारा बोलें या ऑनलाइन मोड का उपयोग करें।"
+            SupportedTtsLocale.MR_IN ->
+                "ऑफलाइन मराठी स्पष्टपणे ओळखता आली नाही${if (rawTranscript.isNotBlank()) " (मिळाले: \"$rawTranscript\")" else ""}. कृपया पुन्हा प्रयत्न करा किंवा ऑनलाइन मोड वापरा."
+        }
 
     private fun localizedSpeechErrorMessage(locale: SupportedTtsLocale, detail: String?): String {
         val base = when (locale) {

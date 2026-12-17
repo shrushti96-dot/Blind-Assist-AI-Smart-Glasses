@@ -31,8 +31,10 @@ import com.example.blindassistcompanion.domain.speech.OfflineSetupRequiredExcept
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.PcmRecordingResult
 import com.example.blindassistcompanion.domain.speech.SpeechEngineType
+import com.example.blindassistcompanion.domain.speech.SpeechTranscriptValidator
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
+import com.example.blindassistcompanion.domain.speech.UncertainRecognitionException
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
 import com.example.blindassistcompanion.domain.speech.WhisperModelState
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
@@ -158,10 +160,12 @@ class HybridAssistantIntegrationTest {
             assertEquals("what is in front of me", fallback.getOrThrow().transcript)
 
             // Hindi & Marathi go directly to Whisper offline without touching native English
+            nativeApi.nextOutcome = NativeTranscribeOutcome.Success("माझ्यासमोर काय आहे")
             val mr = manager.recognizeSingleUtterance(SupportedTtsLocale.MR_IN, wavFile)
             assertTrue(mr.isSuccess)
             assertEquals(SpeechEngineType.WHISPER_OFFLINE, mr.getOrThrow().engineType)
             assertEquals("mr", nativeApi.lastLanguageCode)
+            assertEquals("माझ्यासमोर काय आहे", mr.getOrThrow().transcript)
         } finally {
             modelFile.delete()
             wavFile.delete()
@@ -300,6 +304,150 @@ class HybridAssistantIntegrationTest {
         assertEquals(NormalAssistantStatus.ONLINE_MODE, listeningOnline.modeStatus)
     }
 
+    @Test
+    fun speechTranscriptValidator_rejectsLatinHallucinationsForHindiAndMarathi() {
+        val hindiLatin = SpeechTranscriptValidator.validateForLocale(
+            transcript = "My dear, sammi kya hai.",
+            locale = SupportedTtsLocale.HI_IN,
+            requireDevanagariScript = true
+        )
+        assertTrue(hindiLatin.isFailure)
+        assertTrue(hindiLatin.exceptionOrNull() is UncertainRecognitionException)
+
+        val marathiLatin = SpeechTranscriptValidator.validateForLocale(
+            transcript = "Mahaj has some order, kaayahi.",
+            locale = SupportedTtsLocale.MR_IN,
+            requireDevanagariScript = true
+        )
+        assertTrue(marathiLatin.isFailure)
+        assertTrue(marathiLatin.exceptionOrNull() is UncertainRecognitionException)
+
+        val validHindi = SpeechTranscriptValidator.validateForLocale(
+            transcript = "मेरे सामने क्या है?",
+            locale = SupportedTtsLocale.HI_IN,
+            requireDevanagariScript = true
+        )
+        assertTrue(validHindi.isSuccess)
+
+        val validMarathi = SpeechTranscriptValidator.validateForLocale(
+            transcript = "माझ्यासमोर काय आहे?",
+            locale = SupportedTtsLocale.MR_IN,
+            requireDevanagariScript = true
+        )
+        assertTrue(validMarathi.isSuccess)
+
+        val validEnglish = SpeechTranscriptValidator.validateForLocale(
+            transcript = "What is in front of me?",
+            locale = SupportedTtsLocale.EN_IN,
+            requireDevanagariScript = true
+        )
+        assertTrue(validEnglish.isSuccess)
+    }
+
+    @Test
+    fun aiAssistantUseCase_uncertainOfflineHindi_speaksRetryAndSkipsGemini() = runTest {
+        val modelFile = File.createTempFile("tiny_q5_1", ".bin")
+        val cacheDir = kotlin.io.path.createTempDirectory("assistant_uncertain_test").toFile()
+        try {
+            val nativeApi = CountingFakeWhisperNativeApi().apply {
+                nextOutcome = NativeTranscribeOutcome.Success("My dear, sammi kya hai.")
+            }
+            val modelManager = StaticVerifiedModelManager(modelFile, hasModel = true)
+            val engine = WhisperCppSpeechRecognitionEngine(modelManager, nativeApi)
+            val speechManager = DefaultSpeechRecognitionManager(
+                whisperEngine = engine,
+                whisperModelManager = modelManager,
+                localPcmRecorder = FakeWavCapturingRecorder(),
+                sarvamApi = FakeSarvamService(shouldFail = true),
+                networkChecker = object : NetworkConnectivityChecker {
+                    override fun isOnline(): Boolean = false
+                },
+                nativeEnglishRecognizer = FakeNativeEnglishRecognizer(available = false),
+                sarvamApiKeyProvider = { "" }
+            )
+
+            var geminiCalled = false
+            val aiRepo = object : GenerativeAiRepository {
+                override val isConfigured: Boolean = true
+                override suspend fun generateSceneDescription(imageBytes: ByteArray) = Result.success("unused")
+                override suspend fun askAssistant(imageBytes: ByteArray, textPrompt: String): Result<String> {
+                    geminiCalled = true
+                    return Result.success("unused")
+                }
+                override suspend fun askAssistantWithAudio(imageBytes: ByteArray, audioBytes: ByteArray, textPrompt: String) =
+                    Result.success("unused")
+            }
+
+            val cameraRepo = CameraRepositoryImpl(
+                Esp32CameraSourcePlaceholder(),
+                SampleImageCameraSource({ SampleFramePayload(byteArrayOf(1), 10, 10) }),
+                backgroundScope
+            )
+            val tts = RecordingAssistantTts()
+            val prefs = StaticTtsPreferencesRepository(TtsPreferences(preferredLocale = SupportedTtsLocale.HI_IN))
+
+            val useCase = AiAssistantUseCase(
+                cacheDirProvider = { cacheDir },
+                cameraRepository = cameraRepo,
+                generativeAiRepository = aiRepo,
+                ttsRepository = tts,
+                ttsPreferencesRepository = prefs,
+                speechRecognitionManager = speechManager,
+                whisperModelManager = modelManager
+            )
+
+            val states = useCase().toList()
+            assertFalse(geminiCalled)
+            val last = states.last()
+            assertTrue(last is SceneDescriptionState.Error)
+            assertTrue((last as SceneDescriptionState.Error).message.contains("हिंदी"))
+            assertEquals("hi", nativeApi.lastLanguageCode)
+        } finally {
+            modelFile.delete()
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sarvamApiService_usesUnderscoreLanguageCodeAndTranscribeMode() = runTest {
+        val modelFile = File.createTempFile("tiny_q5_1", ".bin")
+        val wavFile = File.createTempFile("utt_sarvam", ".wav")
+        try {
+            val method = SarvamApiService::class.java.methods.first { it.name == "transcribeSpeech" }
+            val partAnnotations = method.parameterAnnotations
+                .flatten()
+                .filterIsInstance<retrofit2.http.Part>()
+                .map { it.value }
+            assertTrue(partAnnotations.contains("language_code"))
+            assertTrue(partAnnotations.contains("mode"))
+
+            val modelManager = StaticVerifiedModelManager(modelFile, hasModel = true)
+            val engine = WhisperCppSpeechRecognitionEngine(modelManager, CountingFakeWhisperNativeApi())
+            val fakeSarvam = FakeSarvamService(shouldFail = false)
+            val manager = DefaultSpeechRecognitionManager(
+                whisperEngine = engine,
+                whisperModelManager = modelManager,
+                localPcmRecorder = FakeWavCapturingRecorder(),
+                sarvamApi = fakeSarvam,
+                networkChecker = object : NetworkConnectivityChecker {
+                    override fun isOnline(): Boolean = true
+                },
+                nativeEnglishRecognizer = FakeNativeEnglishRecognizer(available = false),
+                sarvamApiKeyProvider = { "configured-key" }
+            )
+
+            val res = manager.recognizeSingleUtterance(SupportedTtsLocale.MR_IN, wavFile)
+            assertTrue(res.isSuccess)
+            assertEquals("mr-IN", fakeSarvam.lastLanguageCodeRequested)
+            assertEquals("saaras:v4", fakeSarvam.lastModelRequested)
+            assertEquals("transcribe", fakeSarvam.lastModeRequested)
+            assertEquals(SpeechEngineType.SARVAM_ONLINE, res.getOrThrow().engineType)
+        } finally {
+            modelFile.delete()
+            wavFile.delete()
+        }
+    }
+
     private class CountingFakeWhisperNativeApi : WhisperNativeApi {
         var initCount = 0
         var lastLanguageCode: String? = null
@@ -396,6 +544,8 @@ class HybridAssistantIntegrationTest {
 
     private class FakeSarvamService(private val shouldFail: Boolean) : SarvamApiService {
         var lastLanguageCodeRequested: String? = null
+        var lastModelRequested: String? = null
+        var lastModeRequested: String? = null
 
         override suspend fun generateSpeech(request: SarvamTtsRequest): SarvamTtsResponse =
             SarvamTtsResponse(emptyList())
@@ -414,11 +564,14 @@ class HybridAssistantIntegrationTest {
             languageCode: RequestBody?,
             mode: RequestBody?
         ): SarvamSttResponse {
-            lastLanguageCodeRequested = languageCode?.let { body ->
+            fun readPart(body: RequestBody?): String? = body?.let {
                 val buf = okio.Buffer()
-                body.writeTo(buf)
+                it.writeTo(buf)
                 buf.readUtf8()
             }
+            lastModelRequested = readPart(model)
+            lastLanguageCodeRequested = readPart(languageCode)
+            lastModeRequested = readPart(mode)
             if (shouldFail) throw IOException("Simulated Sarvam network failure")
             return SarvamSttResponse("online sarvam transcript", lastLanguageCodeRequested)
         }

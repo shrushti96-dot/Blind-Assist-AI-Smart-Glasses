@@ -48,38 +48,57 @@ Verified on Redmi Note 14 Pro 5G during Stage 2F:
 
 ---
 
+### Task 4 — Urgent Language Audit, Native Validation & Script Guard (Post-Benchmark Corrective Update)
+- **Complete Pipeline Trace (`Compose -> ViewModel -> SpeechRecognitionManager -> WhisperCppSpeechRecognitionEngine -> whisper_jni.cpp -> whisper.cpp v1.9.6`):**
+  - Confirmed `en-IN -> "en"`, `hi-IN -> "hi"`, `mr-IN -> "mr"`, `whisper_lang_id("hi") = 17`, `whisper_lang_id("mr") = 61`, `params.translate = false`, `params.detect_language = false`, `params.no_context = true`, and raw UTF-8 `jbyteArray` Devanagari decoding work cleanly.
+  - Added explicit `initial_prompt = nullptr` / `carry_initial_prompt = false`, `whisper_is_multilingual()` check, `whisper_lang_id()` validation, and detailed `NeuroEdgeWhisperJNI` native parameter logging (`multilingual`, `n_vocab`, `req_lang`, `eff_lang`, `translate`, `detect`, `no_context`) inside `whisper_jni.cpp`.
+  - Cleared `_lastResult` whenever `transcribePcm16()`, `unloadModel()`, or `SpeechDiagnosticsViewModel.startPcmRecording()` starts so stale English transcripts never linger across Hindi/Marathi runs.
+  - **Root-Cause Conclusion for Hindi/Marathi Output:** Quantized `ggml-tiny-q5_1.bin` (`39M` params quantized Q5_1) exhibits known accuracy limitations on Hindi and Marathi speech, generating phonetic Latin hallucinations (*"My dear, sammi kya hai."*, *"Mahaj has some order, kaayahi."*) or English leakage even with explicit `<|hi|>` / `<|mr|>` and `translate = false`.
+  - **Uncertain Recognition Guard (`SpeechTranscriptValidator`):** When offline Whisper is run for `hi-IN` or `mr-IN` and returns zero Devanagari characters (`\u0900`–`\u097F`) or blank/non-verbal markers, `DefaultSpeechRecognitionManager` raises `UncertainRecognitionException`, and `AiAssistantUseCase` speaks an accessible localized retry prompt instead of passing invalid text downstream.
+- **Sarvam Online STT Fix & Credential Audit:**
+  - Fixed multipart field name in `SarvamApiService.kt` from `@Part("language-code")` to official `@Part("language_code")`, and updated `DefaultSpeechRecognitionManager.trySarvamTranscribe` to send `model = "saaras:v4"`, `mode = "transcribe"`, and explicit `language_code = locale.tag`.
+  - Audited `Final Product/BlindAssistCompanion/local.properties`: only `sdk.dir` is set; **`SARVAM_API_KEY` and `GEMINI_API_KEY` are blank/unconfigured**. Dashboard now surfaces `"Online STT key missing — local STT active"` honestly whenever Wi-Fi is on without `SARVAM_API_KEY`.
+
+---
+
 ## 3. Files Modified & Added
 
+- `app/src/main/cpp/whisper_jni.cpp` (added multilingual/lang_id checks, explicit prompt reset, native parameter logs)
+- `data/sarvam/SarvamApiService.kt` (fixed official `@Part("language_code")` multipart field name)
 - `domain/repository/TtsRepository.kt` & `data/tts/AndroidTtsRepositoryImpl.kt` (added `speakAndAwait` utterance completion listener)
 - `domain/repository/LocalPcmRecorder.kt` & `data/audio/AndroidLocalPcmRecorder.kt` (added RMS voice-activity silence auto-stop `recordUtteranceAutoStop`)
 - `domain/repository/WhisperModelManager.kt` & `data/speech/AndroidWhisperModelManager.kt` (added `hasVerifiedModel` & SHA-256 metadata cache)
-- `domain/speech/SpeechRecognitionManager.kt` (added `NormalAssistantStatus`, `HybridSpeechResult`, `OfflineSetupRequiredException`, `ensureLoaded`, hybrid recognition contract)
+- `domain/speech/SpeechRecognitionManager.kt` (added `NormalAssistantStatus`, `HybridSpeechResult`, `OfflineSetupRequiredException`, `UncertainRecognitionException`, `SpeechTranscriptValidator`, `ensureLoaded`, `clearLastResult`, hybrid recognition contract)
 - `data/speech/AndroidNativeEnglishRecognizer.kt` (added one-shot offline `en-IN` recognizer wrapper)
 - `data/speech/AndroidNetworkConnectivityChecker.kt` (added `ConnectivityManager` validated internet check)
-- `data/speech/WhisperCppSpeechRecognitionEngine.kt` (added idempotent `ensureLoaded`)
-- `data/speech/DefaultSpeechRecognitionManager.kt` (implemented hybrid Sarvam -> Whisper fallback, native EN -> Whisper fallback, direct offline HI/MR Whisper routing)
+- `data/speech/WhisperCppSpeechRecognitionEngine.kt` (added `ensureLoaded`, `clearLastResult`, clears `_lastResult` on new inference/unload)
+- `data/speech/DefaultSpeechRecognitionManager.kt` (implemented hybrid Sarvam `saaras:v4` `transcribe` -> Whisper fallback, native EN -> Whisper fallback, direct offline HI/MR Whisper routing + Devanagari script check + missing credential message)
 - `di/AppModule.kt` (bound `NetworkConnectivityChecker` and `NativeEnglishRecognizer`)
-- `domain/scene/AiAssistantUseCase.kt` (rewired to `SpeechRecognitionManager`, `TtsPreferencesRepository`, honest offline visual limitation)
-- `presentation/dashboard/DashboardViewModel.kt` & `presentation/dashboard/DashboardScreen.kt` (normal status pills, language selection, auto-setup banner, Stop/Cancel overlay)
+- `domain/scene/AiAssistantUseCase.kt` (rewired to `SpeechRecognitionManager`, `TtsPreferencesRepository`, uncertain-recognition retry prompt, honest offline visual limitation)
+- `presentation/dashboard/DashboardViewModel.kt` & `presentation/dashboard/DashboardScreen.kt` (normal status pills, language selection, honest missing-key warning, auto-setup banner, Stop/Cancel overlay)
+- `presentation/speech/SpeechDiagnosticsViewModel.kt` & `presentation/speech/SpeechDiagnosticsScreen.kt` (clears stale result on new recording, displays Tiny Q5_1 non-Devanagari warning when applicable)
 - `NavigationKeys.kt`, `Navigation.kt`, `presentation/settings/SettingsScreen.kt` (clean Settings screen + developer diagnostics sub-route)
 - `app/build.gradle.kts` (`BUILD_STAGE = "Stage 2G"`)
-- `app/src/test/java/com/example/blindassistcompanion/speech/HybridAssistantIntegrationTest.kt` (6 focused Stage 2G integration tests)
+- `app/src/test/java/com/example/blindassistcompanion/speech/HybridAssistantIntegrationTest.kt` (9 focused Stage 2G tests)
+- `app/src/test/java/com/example/blindassistcompanion/speech/WhisperIntegrationTest.kt` (updated `unloadModel` stale-result assertion)
 
 ---
 
 ## 4. Build, Unit Test & Physical Verification Results
 
 - **Build + Test Command:** `.\gradlew.bat assembleDebug testDebugUnitTest --no-daemon --stacktrace`
-- **Result:** Exit code `0` (`BUILD SUCCESSFUL in 55s`)
-- **APK:** `Final Product/BlindAssistCompanion/app/build/outputs/apk/debug/app-debug.apk` (`40,200,953` bytes)
-- **Unit Tests (`35 tests, 0 failures, 0 skipped`):**
-  - Preserved all 29 existing tests across `CameraArchitectureTest` (5), `DescribeSurroundingsAndAiTest` (3), `DashboardViewModelTest` (3), `SosViewModelTest` (3), `SpeechDiagnosticsTest` (6), `WhisperIntegrationTest` (7), `MainScreenViewModelTest` (2).
-  - Added 6 new tests in `HybridAssistantIntegrationTest` covering persistent model reuse, Sarvam failure -> Whisper fallback, offline EN native -> Whisper fallback, missing offline setup handling, end-to-end offline Marathi `AiAssistantUseCase`, and `DashboardUiState` normal status mapping.
+- **Result:** Exit code `0` (`BUILD SUCCESSFUL in 32s`)
+- **APK:** `Final Product/BlindAssistCompanion/app/build/outputs/apk/debug/app-debug.apk` (`42,730,349` bytes)
+- **Unit Tests (`38 tests, 0 failures, 0 skipped`):**
+  - `CameraArchitectureTest` (5), `DescribeSurroundingsAndAiTest` (3), `DashboardViewModelTest` (3), `SosViewModelTest` (3), `SpeechDiagnosticsTest` (6), `WhisperIntegrationTest` (7), `MainScreenViewModelTest` (2), `HybridAssistantIntegrationTest` (9).
 
-### Physical Redmi Install & End-to-End Test Status
-- At Stage 2G APK completion, `adb devices -l` reported `List of devices attached` (no device plugged in via USB at that moment), so `adb install -r` and the 3-language live dashboard microphone test (`1` English, `1` Hindi, `1` Marathi question in Airplane Mode) remain **Pending USB Reconnection & User Physical Test**:
-  ```powershell
-  & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r "Final Product\BlindAssistCompanion\app\build\outputs\apk\debug\app-debug.apk"
-  & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" shell am start -n com.example.blindassistcompanion/.MainActivity
-  ```
-- Existing downloaded `ggml-tiny-q5_1.bin` inside app storage will be preserved across `adb install -r` and auto-detected on startup.
+### Physical Redmi Install & Persistence Verification
+Verified on connected Redmi Note 14 Pro 5G (`MF55HMXSYPVGJ7WK`, `model:24090RA29I`, `arm64-v8a`):
+- **`adb install -r`:** `Performing Streamed Install -> Success` (`lastUpdateTime=2026-12-17 09:46:38`).
+- **Model Persistence Check (`run-as ... ls -la files/whisper_models`):** `ggml-tiny-q5_1.bin` (`32,152,673` bytes) preserved across update without re-downloading.
+- **Cold Launch & Live UI Check (`am start -W`, `uiautomator dump`):** Launched cleanly (`TotalTime: 2364 ms`) and immediately rendered `AI engine: Offline Speech Ready | Visual AI: Pending` on the Dashboard.
+
+### Remaining Live Dashboard Test & Blockers
+1. **Sarvam Online STT & Gemini Cloud Vision:** Currently blocked by missing `SARVAM_API_KEY` and `GEMINI_API_KEY` in `local.properties` (never hardcoded or committed). Configure a valid `SARVAM_API_KEY` (and optional `GEMINI_API_KEY`) or backend proxy before testing online Hindi/Marathi recognition.
+2. **Offline Hindi/Marathi Model Accuracy:** `ggml-tiny-q5_1.bin` produces unreliable non-Devanagari output for Marathi/Hindi; unsafe transcripts now trigger a polite spoken retry rather than reaching Gemini.
+3. **Interactive 3-Question Dashboard Mic Verification (Pending User Speech):** Ask 1 question each on the live Dashboard **Voice Assistant** card (`What is in front of me?`, `मेरे सामने क्या है?`, `माझ्यासमोर काय आहे?`) while offline/Airplane Mode and inspect `NeuroEdgeWhisperJNI` logcat logs.

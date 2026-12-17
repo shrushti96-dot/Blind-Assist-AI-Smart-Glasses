@@ -271,9 +271,16 @@ class WhisperCppSpeechRecognitionEngine constructor(
         hasSucceededInferenceForLoadedContext = false
         _loadedVariant.value = null
         _isTranscribing.value = false
+        _lastResult.value = null
+        _lastError.value = null
         _status.value = SpeechEngineStatus.INITIALIZING
         _lifecycleState.value = modelManager.modelState.value.lifecycleState
         modelManager.reportModelUnloaded()
+    }
+
+    override fun clearLastResult() {
+        _lastResult.value = null
+        _lastError.value = null
     }
 
     override fun cancelTranscription() {
@@ -335,6 +342,7 @@ class WhisperCppSpeechRecognitionEngine constructor(
             val isCold = !hasSucceededInferenceForLoadedContext
 
             _isTranscribing.value = true
+            _lastResult.value = null
             _lastError.value = null
             _lifecycleState.value = WhisperModelLifecycleState.TRANSCRIBING
             modelManager.reportModelTranscribing(variant)

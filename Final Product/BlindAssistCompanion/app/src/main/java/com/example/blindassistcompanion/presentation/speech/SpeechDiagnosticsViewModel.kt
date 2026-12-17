@@ -312,6 +312,8 @@ class SpeechDiagnosticsViewModel(
         }
 
         val wavFile = File(cacheDirProvider(), "whisper_diag_pcm16.wav")
+        fullWhisperEngine?.clearLastResult()
+        _whisperInterfaceTestOutput.value = null
         val started = localPcmRecorder.startRecording(wavFile)
         if (started.isFailure) {
             speechRecognitionManager?.releasePcmRecorder()

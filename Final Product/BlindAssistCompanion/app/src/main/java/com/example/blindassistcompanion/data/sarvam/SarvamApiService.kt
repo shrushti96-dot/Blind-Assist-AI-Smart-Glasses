@@ -52,7 +52,7 @@ interface SarvamApiService {
         @Part file: MultipartBody.Part,
         @Part("model") model: RequestBody,
         @Part("prompt") prompt: RequestBody? = null,
-        @Part("language-code") languageCode: RequestBody? = null
+        @Part("language_code") languageCode: RequestBody? = null
     ): SarvamSttResponse
 
     @Multipart
@@ -61,7 +61,7 @@ interface SarvamApiService {
         @Part file: MultipartBody.Part,
         @Part("model") model: RequestBody,
         @Part("prompt") prompt: RequestBody? = null,
-        @Part("language-code") languageCode: RequestBody? = null,
+        @Part("language_code") languageCode: RequestBody? = null,
         @Part("mode") mode: RequestBody? = null
     ): SarvamSttResponse
 }

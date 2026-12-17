@@ -15,7 +15,9 @@ import com.example.blindassistcompanion.domain.speech.SpeechEngineStatus
 import com.example.blindassistcompanion.domain.speech.SpeechEngineType
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.SpeechRouteDecision
+import com.example.blindassistcompanion.domain.speech.SpeechTranscriptValidator
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.UncertainRecognitionException
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
 import com.example.blindassistcompanion.domain.speech.WhisperSpeechLanguage
@@ -266,20 +268,37 @@ class DefaultSpeechRecognitionManager(
         val whisperRes = whisperEngine.transcribeWavFile(outputWavFile, whisperLang)
         whisperRes.fold(
             onSuccess = { transcription ->
-                val text = transcription.transcript.trim()
-                if (text.isBlank()) {
-                    Result.failure(IllegalStateException("Could not recognize any speech. Please try again."))
-                } else {
-                    Result.success(
-                        HybridSpeechResult(
-                            transcript = text,
-                            localeTag = locale.tag,
-                            engineType = SpeechEngineType.WHISPER_OFFLINE,
-                            providerLabel = "Whisper Offline (${whisperLang.whisperCode})",
-                            isOnline = false
+                val validated = SpeechTranscriptValidator.validateForLocale(
+                    transcript = transcription.transcript,
+                    locale = locale,
+                    requireDevanagariScript = true
+                )
+                validated.fold(
+                    onSuccess = { validText ->
+                        Result.success(
+                            HybridSpeechResult(
+                                transcript = validText,
+                                localeTag = locale.tag,
+                                engineType = SpeechEngineType.WHISPER_OFFLINE,
+                                providerLabel = "Whisper Offline (${whisperLang.whisperCode})",
+                                isOnline = false
+                            )
                         )
-                    )
-                }
+                    },
+                    onFailure = { uncertain ->
+                        val suffix = if (isOnline && !hasSarvamKey) {
+                            " Sarvam online STT key (SARVAM_API_KEY) is not configured."
+                        } else {
+                            ""
+                        }
+                        Result.failure(
+                            UncertainRecognitionException(
+                                rawTranscript = (uncertain as? UncertainRecognitionException)?.rawTranscript.orEmpty(),
+                                message = (uncertain.message ?: "Uncertain offline recognition.") + suffix
+                            )
+                        )
+                    }
+                )
             },
             onFailure = { err ->
                 Result.failure(err)
@@ -306,12 +325,14 @@ class DefaultSpeechRecognitionManager(
         return try {
             val requestFile = wavFile.asRequestBody("audio/wav".toMediaType())
             val body = MultipartBody.Part.createFormData("file", wavFile.name, requestFile)
-            val model = "saaras:v3".toRequestBody("text/plain".toMediaType())
+            val model = "saaras:v4".toRequestBody("text/plain".toMediaType())
             val languageCode = locale.tag.toRequestBody("text/plain".toMediaType())
+            val mode = "transcribe".toRequestBody("text/plain".toMediaType())
             val response = service.transcribeSpeech(
                 file = body,
                 model = model,
-                languageCode = languageCode
+                languageCode = languageCode,
+                mode = mode
             )
             val text = response.transcript.trim()
             if (text.isBlank()) {

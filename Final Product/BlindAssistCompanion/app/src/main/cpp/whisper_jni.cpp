@@ -189,11 +189,33 @@ Java_com_example_blindassistcompanion_data_speech_WhisperNativeBridge_nativeTran
     std::vector<float> audio(static_cast<size_t>(n_samples));
     env->GetFloatArrayRegion(pcm_samples, 0, n_samples, audio.data());
 
+    const int is_multilingual = whisper_is_multilingual(handle->ctx);
+    const int n_vocab = whisper_n_vocab(handle->ctx);
+    const int requested_lang_id = whisper_lang_id(lang.c_str());
+    if (requested_lang_id < 0) {
+        return makeStatusResult(
+            env,
+            STATUS_ERROR,
+            "Unsupported Whisper language code: " + lang
+        );
+    }
+    if (!is_multilingual && lang != "en") {
+        return makeStatusResult(
+            env,
+            STATUS_ERROR,
+            "Loaded Whisper model is English-only (n_vocab=" + std::to_string(n_vocab) + "), cannot transcribe " + lang
+        );
+    }
+
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = num_threads > 0 ? static_cast<int>(num_threads) : 4;
     params.translate = false;  // Transcription mode only; preserve Devanagari for hi/mr.
     params.detect_language = false;
     params.language = lang.c_str();
+    params.initial_prompt = nullptr;
+    params.carry_initial_prompt = false;
+    params.prompt_tokens = nullptr;
+    params.prompt_n_tokens = 0;
     params.no_context = true;
     params.no_timestamps = true;
     params.single_segment = false;
@@ -205,6 +227,19 @@ Java_com_example_blindassistcompanion_data_speech_WhisperNativeBridge_nativeTran
     params.abort_callback_user_data = handle;
     params.encoder_begin_callback = encoderBeginCallback;
     params.encoder_begin_callback_user_data = handle;
+
+    LOGI(
+        "whisper_full start: multilingual=%d n_vocab=%d req_lang=%s req_lang_id=%d translate=%d detect=%d no_context=%d samples=%d threads=%d",
+        is_multilingual,
+        n_vocab,
+        params.language,
+        requested_lang_id,
+        params.translate ? 1 : 0,
+        params.detect_language ? 1 : 0,
+        params.no_context ? 1 : 0,
+        static_cast<int>(n_samples),
+        params.n_threads
+    );
 
     whisper_reset_timings(handle->ctx);
 
@@ -227,6 +262,9 @@ Java_com_example_blindassistcompanion_data_speech_WhisperNativeBridge_nativeTran
         );
     }
 
+    const int effective_lang_id = whisper_full_lang_id(handle->ctx);
+    const char* effective_lang_str = whisper_lang_str(effective_lang_id);
+
     std::string transcript;
     const int n_segments = whisper_full_n_segments(handle->ctx);
     for (int i = 0; i < n_segments; ++i) {
@@ -235,6 +273,15 @@ Java_com_example_blindassistcompanion_data_speech_WhisperNativeBridge_nativeTran
             transcript.append(seg_text);
         }
     }
+
+    LOGI(
+        "whisper_full done: req_lang=%s eff_lang=%s(%d) segments=%d out_bytes=%zu",
+        lang.c_str(),
+        effective_lang_str != nullptr ? effective_lang_str : "null",
+        effective_lang_id,
+        n_segments,
+        transcript.size()
+    );
 
     return makeStatusResult(env, STATUS_OK, transcript);
 }

@@ -42,7 +42,8 @@ data class DashboardUiState(
     val needsOneTimeOfflineSetup: Boolean = false,
     val isDownloadingOfflineModel: Boolean = false,
     val offlineDownloadProgress: Float = 0f,
-    val offlineSetupError: String? = null
+    val offlineSetupError: String? = null,
+    val isSarvamSttConfigured: Boolean = false
 ) {
     companion object {
         fun from(
@@ -58,7 +59,8 @@ data class DashboardUiState(
             isOfflineModelVerified: Boolean = false,
             isDownloadingModel: Boolean = false,
             downloadProgress: Float = 0f,
-            offlineSetupError: String? = null
+            offlineSetupError: String? = null,
+            isSarvamConfigured: Boolean = false
         ): DashboardUiState {
             val cameraLabel = when (connectionState) {
                 is CameraConnectionState.Disconnected -> "Disconnected"
@@ -85,7 +87,7 @@ data class DashboardUiState(
                 is SceneDescriptionState.ConnectingToCamera,
                 is SceneDescriptionState.Speaking -> NormalAssistantStatus.PROCESSING
                 else -> {
-                    if (isOfflineModelVerified || isOnline) {
+                    if (isOfflineModelVerified || (isOnline && isSarvamConfigured)) {
                         NormalAssistantStatus.ASSISTANT_READY
                     } else {
                         NormalAssistantStatus.ONE_TIME_SETUP_REQUIRED
@@ -113,7 +115,8 @@ data class DashboardUiState(
                 needsOneTimeOfflineSetup = needsSetup,
                 isDownloadingOfflineModel = isDownloadingModel,
                 offlineDownloadProgress = downloadProgress,
-                offlineSetupError = offlineSetupError
+                offlineSetupError = offlineSetupError,
+                isSarvamSttConfigured = isSarvamConfigured
             )
         }
     }
@@ -180,7 +183,8 @@ class DashboardViewModel @Inject constructor(
             isOfflineModelVerified = modelReady,
             isDownloadingModel = isDownloading,
             downloadProgress = progress,
-            offlineSetupError = setupErr
+            offlineSetupError = setupErr,
+            isSarvamConfigured = com.example.blindassistcompanion.BuildConfig.SARVAM_API_KEY.isNotBlank()
         )
     }.stateIn(
         scope = viewModelScope,
@@ -194,7 +198,8 @@ class DashboardViewModel @Inject constructor(
             isCloudAiConfigured = generativeAiRepository.isConfigured,
             selectedLocale = ttsPreferencesRepository.preferences.value.preferredLocale,
             isOnline = speechRecognitionManager.refreshConnectivity(),
-            isOfflineModelVerified = whisperModelManager.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1)
+            isOfflineModelVerified = whisperModelManager.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1),
+            isSarvamConfigured = com.example.blindassistcompanion.BuildConfig.SARVAM_API_KEY.isNotBlank()
         )
     )
 

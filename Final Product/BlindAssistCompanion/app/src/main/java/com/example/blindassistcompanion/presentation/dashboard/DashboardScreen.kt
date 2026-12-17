@@ -697,6 +697,13 @@ fun AssistantQuickControlCard(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                    if (uiState.modeStatus == NormalAssistantStatus.ONLINE_MODE && !uiState.isSarvamSttConfigured) {
+                        Text(
+                            text = "Online STT key missing — local STT active",
+                            color = Color(0xFFFFCC80),
+                            fontSize = 11.sp
+                        )
+                    }
                 }
                 Button(
                     onClick = onStartListening,
