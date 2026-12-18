@@ -8,6 +8,7 @@ import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
 import com.example.blindassistcompanion.domain.cloud.CloudOperatingMode
 import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
+import com.example.blindassistcompanion.domain.repository.NoSpeechTimeoutException
 import com.example.blindassistcompanion.domain.repository.WhisperModelManager
 import com.example.blindassistcompanion.domain.speech.ActiveMicOwner
 import com.example.blindassistcompanion.domain.speech.HybridSpeechResult
@@ -238,8 +239,12 @@ class DefaultSpeechRecognitionManager(
                     )
                 )
             }
+            val nativeErr = nativeResult.exceptionOrNull()
+            if (nativeErr is NoSpeechTimeoutException) {
+                return@withContext Result.failure(nativeErr)
+            }
             runCatching {
-                Log.w(TAG, "Android offline EN STT failed; falling back to Whisper/Hybrid: ${nativeResult.exceptionOrNull()?.message}")
+                Log.w(TAG, "Android offline EN STT failed; falling back to Whisper/Hybrid: ${nativeErr?.message}")
             }
             if (!hasWhisperModel && !canTryOnlineSarvam) {
                 return@withContext Result.failure(
@@ -258,9 +263,11 @@ class DefaultSpeechRecognitionManager(
             )
         }
 
-        onCaptureStarted()
         val recordingRes = try {
-            recorder.recordUtteranceAutoStop(outputWavFile)
+            recorder.recordUtteranceAutoStopWithCallback(
+                outputWavFile = outputWavFile,
+                onCaptureStarted = onCaptureStarted
+            )
         } finally {
             releasePcmRecorder()
         }
@@ -273,7 +280,7 @@ class DefaultSpeechRecognitionManager(
         val recording = recordingRes.getOrThrow()
         if (recording.sampleCount <= 0 || recording.durationMs < 250L) {
             cloudUsageRepository?.recordVadSilenceBlocked()
-            return@withContext Result.failure(IllegalStateException("No speech detected. Please speak clearly."))
+            return@withContext Result.failure(NoSpeechTimeoutException("No speech detected during listening window."))
         }
 
         // Local Voice Activity Detection + silence trimming BEFORE any paid cloud upload
@@ -289,7 +296,7 @@ class DefaultSpeechRecognitionManager(
             trimmedWavFile.delete()
             cloudUsageRepository?.recordVadSilenceBlocked()
             runCatching { Log.d(TAG, "VAD blocked silent/noisy recording: ${vadAnalysis.reason}") }
-            return@withContext Result.failure(IllegalStateException("No speech detected. Please speak clearly."))
+            return@withContext Result.failure(NoSpeechTimeoutException("No speech detected during listening window."))
         }
 
         val cloudAudioFile = vadAnalysis?.trimmedWavFile?.takeIf { it.exists() } ?: outputWavFile

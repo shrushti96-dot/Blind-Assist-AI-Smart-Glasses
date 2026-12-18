@@ -128,6 +128,7 @@ class CentralAudioArbitrator(
 
     private val _lastSpokenMessage = MutableStateFlow<String?>(null)
     override val lastSpokenMessage: StateFlow<String?> = _lastSpokenMessage.asStateFlow()
+    private var lastRepeatableLocale: SupportedTtsLocale? = null
 
     private val _isBluetoothAudioConnected = MutableStateFlow(false)
     override val isBluetoothAudioConnected: StateFlow<Boolean> = _isBluetoothAudioConnected.asStateFlow()
@@ -261,18 +262,36 @@ class CentralAudioArbitrator(
         }
     }
 
+    override fun setRepeatableResponse(text: String?, locale: SupportedTtsLocale) {
+        synchronized(arbitrationLock) {
+            _lastSpokenMessage.value = text
+            lastRepeatableLocale = if (text.isNullOrBlank()) null else locale
+        }
+    }
+
     override fun repeatLastResponse(locale: SupportedTtsLocale): Boolean {
+        val (message, effectiveLocale) = resolveRepeatPayload(locale)
+        return announce(AudioPriority.ASSISTANT_RESPONSE, message, effectiveLocale)
+    }
+
+    override suspend fun repeatLastResponseAndAwait(locale: SupportedTtsLocale): Boolean {
+        val (message, effectiveLocale) = resolveRepeatPayload(locale)
+        return announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, message, effectiveLocale)
+    }
+
+    private fun resolveRepeatPayload(fallbackLocale: SupportedTtsLocale): Pair<String, SupportedTtsLocale> {
         val last = _lastSpokenMessage.value
-        val message = if (!last.isNullOrBlank()) {
-            last
+        val savedLocale = lastRepeatableLocale
+        return if (!last.isNullOrBlank()) {
+            last to (savedLocale ?: fallbackLocale)
         } else {
-            when (locale) {
+            val emptyMsg = when (fallbackLocale) {
                 SupportedTtsLocale.EN_IN -> "There is no previous response to repeat."
                 SupportedTtsLocale.HI_IN -> "दोहराने के लिए कोई पिछला उत्तर नहीं है।"
                 SupportedTtsLocale.MR_IN -> "पुन्हा सांगण्यासाठी कोणतेही मागील उत्तर नाही."
             }
+            emptyMsg to fallbackLocale
         }
-        return announce(AudioPriority.ASSISTANT_RESPONSE, message, locale)
     }
 
     override fun interruptAndClear() {

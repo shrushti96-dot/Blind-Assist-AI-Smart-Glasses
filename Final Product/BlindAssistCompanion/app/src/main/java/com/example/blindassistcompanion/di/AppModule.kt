@@ -26,6 +26,7 @@ import com.example.blindassistcompanion.data.repository.CameraRepositoryImpl
 import com.example.blindassistcompanion.data.repository.FamilyRepositoryImpl
 import com.example.blindassistcompanion.data.sarvam.SarvamApiService
 import com.example.blindassistcompanion.data.sos.AndroidSosPlatformGateway
+import com.example.blindassistcompanion.data.sos.SharedPreferencesEmergencySettingsRepository
 import com.example.blindassistcompanion.data.speech.AndroidNativeEnglishRecognizer
 import com.example.blindassistcompanion.data.speech.AndroidNetworkConnectivityChecker
 import com.example.blindassistcompanion.data.speech.AndroidSpeechDiagnosticsRepository
@@ -50,6 +51,7 @@ import com.example.blindassistcompanion.domain.navigation.NavigationCoordinator
 import com.example.blindassistcompanion.domain.navigation.SavedPlacesRepository
 import com.example.blindassistcompanion.domain.repository.AudioRecorder
 import com.example.blindassistcompanion.domain.repository.CameraRepository
+import com.example.blindassistcompanion.domain.repository.EmergencySettingsRepository
 import com.example.blindassistcompanion.domain.repository.FamilyRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
@@ -331,4 +333,10 @@ abstract class RepositoryModule {
     abstract fun bindCloudUsageRepository(
         impl: SharedPreferencesCloudUsageRepository
     ): CloudUsageRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindEmergencySettingsRepository(
+        impl: SharedPreferencesEmergencySettingsRepository
+    ): EmergencySettingsRepository
 }

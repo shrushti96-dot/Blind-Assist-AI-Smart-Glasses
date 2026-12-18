@@ -5,6 +5,8 @@ import com.example.blindassistcompanion.domain.speech.PcmRecordingResult
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
+class NoSpeechTimeoutException(message: String) : IllegalStateException(message)
+
 interface LocalPcmRecorder {
     val state: StateFlow<PcmRecorderState>
     val lastRecording: StateFlow<PcmRecordingResult?>
@@ -16,13 +18,23 @@ interface LocalPcmRecorder {
     fun stopRecording(): Result<PcmRecordingResult>
     suspend fun recordUtteranceAutoStop(
         outputWavFile: File,
-        maxDurationMs: Long = 10_000L,
-        silenceTimeoutMs: Long = 1_300L,
-        noSpeechTimeoutMs: Long = 4_500L
+        maxDurationMs: Long = 14_000L,
+        silenceTimeoutMs: Long = 1_350L,
+        noSpeechTimeoutMs: Long = 6_000L
     ): Result<PcmRecordingResult> {
         val started = startRecording(outputWavFile)
         if (started.isFailure) return Result.failure(started.exceptionOrNull()!!)
         return stopRecording()
+    }
+    suspend fun recordUtteranceAutoStopWithCallback(
+        outputWavFile: File,
+        maxDurationMs: Long = 14_000L,
+        silenceTimeoutMs: Long = 1_350L,
+        noSpeechTimeoutMs: Long = 6_000L,
+        onCaptureStarted: () -> Unit = {}
+    ): Result<PcmRecordingResult> {
+        onCaptureStarted()
+        return recordUtteranceAutoStop(outputWavFile, maxDurationMs, silenceTimeoutMs, noSpeechTimeoutMs)
     }
     fun playLastRecording(): Result<Unit>
     fun stopPlayback()

@@ -13,6 +13,7 @@ import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
+import com.example.blindassistcompanion.domain.repository.NoSpeechTimeoutException
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.PcmRecordingResult
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -82,8 +83,9 @@ class AndroidLocalPcmRecorder @Inject constructor(
         const val SAMPLE_RATE_HZ = 16_000
         const val CHANNEL_COUNT = 1
         const val BITS_PER_SAMPLE = 16
-        private const val SPEECH_ONSET_RMS = 420.0
-        private const val SILENCE_THRESHOLD_RMS = 260.0
+        private const val FRAME_SHORTS = 320 // 20 ms per AudioRecord read for crisp endpointing
+        private const val SPEECH_ONSET_RMS = 200.0
+        private const val SILENCE_THRESHOLD_RMS = 135.0
     }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -114,6 +116,16 @@ class AndroidLocalPcmRecorder @Inject constructor(
     private var startTimeMs: Long = 0L
     @Volatile
     private var latestChunkRms: Double = 0.0
+    @Volatile
+    private var latestChunkPeak: Int = 0
+    @Volatile
+    private var speechDetectedInSession: Boolean = false
+    @Volatile
+    private var speechStartedEpochMs: Long = 0L
+    @Volatile
+    private var lastVoiceEpochMs: Long = 0L
+    @Volatile
+    private var firstAudioFrameRead: Boolean = false
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
@@ -156,10 +168,7 @@ class AndroidLocalPcmRecorder @Inject constructor(
         }
 
         if (!requestTransientAudioFocus()) {
-            val msg = "Unable to acquire audio focus for local microphone recording."
-            _lastError.value = msg
-            _state.value = PcmRecorderState.ERROR
-            return Result.failure(IllegalStateException(msg))
+            Log.w("NeuroEdgePcm", "AudioFocus not immediately granted; continuing foreground VOICE_RECOGNITION capture.")
         }
 
         val bufferSizeBytes = maxOf(minBufferBytes * 2, SAMPLE_RATE_HZ * 2 / 5) // >= 200ms buffer
@@ -203,6 +212,11 @@ class AndroidLocalPcmRecorder @Inject constructor(
             bytesWritten = 0L
             peakAmplitude = 0
             latestChunkRms = 0.0
+            latestChunkPeak = 0
+            speechDetectedInSession = false
+            speechStartedEpochMs = 0L
+            lastVoiceEpochMs = 0L
+            firstAudioFrameRead = false
             startTimeMs = System.currentTimeMillis()
             activeOutputFile = outputWavFile
             audioRecord = recorder
@@ -212,18 +226,27 @@ class AndroidLocalPcmRecorder @Inject constructor(
             _state.value = PcmRecorderState.RECORDING
 
             recordingJob = ioScope.launch {
-                val shortBuf = ShortArray(bufferSizeBytes / 2)
-                val byteBuf = ByteArray(shortBuf.size * 2)
+                val shortBuf = ShortArray(FRAME_SHORTS)
+                val byteBuf = ByteArray(FRAME_SHORTS * 2)
+                var noiseFloorSum = 0.0
+                var noiseSamples = 0
+                var boundedNoiseFloor = 100.0
+                var consecutiveVoiceFrames = 0
+
                 FileOutputStream(outputWavFile, true).use { fos ->
                     while (isActive && _state.value == PcmRecorderState.RECORDING) {
                         val readSamples = recorder.read(shortBuf, 0, shortBuf.size)
                         if (readSamples > 0) {
+                            firstAudioFrameRead = true
+                            val now = System.currentTimeMillis()
                             var outIdx = 0
                             var sumSq = 0.0
+                            var framePeak = 0
                             for (i in 0 until readSamples) {
                                 val sample = shortBuf[i]
                                 val sInt = sample.toInt()
                                 val amp = abs(sInt)
+                                if (amp > framePeak) framePeak = amp
                                 if (amp > peakAmplitude) {
                                     peakAmplitude = amp
                                 }
@@ -231,7 +254,36 @@ class AndroidLocalPcmRecorder @Inject constructor(
                                 byteBuf[outIdx++] = (sInt and 0xFF).toByte()
                                 byteBuf[outIdx++] = ((sInt shr 8) and 0xFF).toByte()
                             }
-                            latestChunkRms = sqrt(sumSq / readSamples.toDouble())
+                            val frameRms = sqrt(sumSq / readSamples.toDouble())
+                            latestChunkRms = frameRms
+                            latestChunkPeak = framePeak
+
+                            // Calibrate bounded room floor during first 140 ms (excluding speech spikes).
+                            val elapsedSinceStart = now - startTimeMs
+                            if (elapsedSinceStart <= 140L && frameRms > 0.0 && frameRms < 450.0) {
+                                noiseFloorSum += frameRms
+                                noiseSamples++
+                                boundedNoiseFloor = (noiseFloorSum / noiseSamples.toDouble()).coerceIn(55.0, 260.0)
+                            }
+                            val onsetRms = maxOf(SPEECH_ONSET_RMS, boundedNoiseFloor * 2.1)
+                            val activeVoice = frameRms >= onsetRms || framePeak >= 750
+                            if (activeVoice) {
+                                consecutiveVoiceFrames++
+                                if (consecutiveVoiceFrames >= 2 || framePeak >= 1_200) {
+                                    if (!speechDetectedInSession) {
+                                        speechDetectedInSession = true
+                                        speechStartedEpochMs = now
+                                        Log.d(
+                                            "NeuroEdgePcm",
+                                            "Voice onset detected at ${elapsedSinceStart}ms (rms=${frameRms.toInt()}, peak=$framePeak, thr=${onsetRms.toInt()})"
+                                        )
+                                    }
+                                    lastVoiceEpochMs = now
+                                }
+                            } else {
+                                consecutiveVoiceFrames = 0
+                            }
+
                             fos.write(byteBuf, 0, readSamples * 2)
                             bytesWritten += (readSamples * 2).toLong()
                         } else if (readSamples < 0) {
@@ -309,6 +361,20 @@ class AndroidLocalPcmRecorder @Inject constructor(
         maxDurationMs: Long,
         silenceTimeoutMs: Long,
         noSpeechTimeoutMs: Long
+    ): Result<PcmRecordingResult> = recordUtteranceAutoStopWithCallback(
+        outputWavFile = outputWavFile,
+        maxDurationMs = maxDurationMs,
+        silenceTimeoutMs = silenceTimeoutMs,
+        noSpeechTimeoutMs = noSpeechTimeoutMs,
+        onCaptureStarted = {}
+    )
+
+    override suspend fun recordUtteranceAutoStopWithCallback(
+        outputWavFile: File,
+        maxDurationMs: Long,
+        silenceTimeoutMs: Long,
+        noSpeechTimeoutMs: Long,
+        onCaptureStarted: () -> Unit
     ): Result<PcmRecordingResult> = withContext(Dispatchers.IO) {
         val started = startRecording(outputWavFile)
         if (started.isFailure) {
@@ -317,50 +383,58 @@ class AndroidLocalPcmRecorder @Inject constructor(
             )
         }
 
+        // Wait briefly (up to 300ms) for first live AudioRecord frame before announcing LISTENING.
+        var confirmWaitMs = 0L
+        while (!firstAudioFrameRead && _state.value == PcmRecorderState.RECORDING && confirmWaitMs < 300L) {
+            delay(20L)
+            confirmWaitMs += 20L
+        }
+        onCaptureStarted()
+
         try {
-            val pollMs = 80L
+            val pollMs = 40L
             var elapsedMs = 0L
-            var speechDetected = false
-            var silenceRunMs = 0L
-            var noiseFloorSum = 0.0
-            var noiseSamples = 0
-            var onsetThreshold = SPEECH_ONSET_RMS
-            var silenceThreshold = SILENCE_THRESHOLD_RMS
 
             while (_state.value == PcmRecorderState.RECORDING && elapsedMs < maxDurationMs) {
                 delay(pollMs)
                 elapsedMs += pollMs
-                val rms = latestChunkRms
+                val now = System.currentTimeMillis()
 
-                // Calibrate room noise floor during the first 240 ms before adapting thresholds.
-                if (elapsedMs <= 240L && rms > 0.0) {
-                    noiseFloorSum += rms
-                    noiseSamples++
-                    val avgFloor = noiseFloorSum / noiseSamples.toDouble()
-                    onsetThreshold = (avgFloor * 2.2).coerceIn(240.0, 900.0)
-                    silenceThreshold = (avgFloor * 1.45).coerceIn(140.0, 520.0)
-                }
-
-                if (rms >= onsetThreshold) {
-                    speechDetected = true
-                    silenceRunMs = 0L
-                } else if (speechDetected && rms < silenceThreshold) {
-                    silenceRunMs += pollMs
-                    if (silenceRunMs >= silenceTimeoutMs) {
+                if (speechDetectedInSession) {
+                    val spokenDurationMs = (now - speechStartedEpochMs).coerceAtLeast(0L)
+                    // Give slow speakers slightly longer trailing margin (1.5s vs 1.35s) on longer turns.
+                    val adaptiveTrailingSilenceMs = if (spokenDurationMs >= 2_500L) {
+                        maxOf(silenceTimeoutMs, 1_500L)
+                    } else {
+                        silenceTimeoutMs
+                    }
+                    val silenceElapsedMs = (now - lastVoiceEpochMs).coerceAtLeast(0L)
+                    if (silenceElapsedMs >= adaptiveTrailingSilenceMs) {
                         Log.d(
                             "NeuroEdgePcm",
-                            "Auto-stopped on trailing silence after ${elapsedMs}ms (onset=$onsetThreshold, sil=$silenceThreshold)"
+                            "Auto-stopped on ${silenceElapsedMs}ms trailing silence (spoken=${spokenDurationMs}ms, peak=$peakAmplitude)"
                         )
                         break
                     }
-                } else if (!speechDetected && elapsedMs >= noSpeechTimeoutMs) {
-                    Log.d("NeuroEdgePcm", "No speech onset after ${elapsedMs}ms (onset=$onsetThreshold)")
-                    break
+                } else if (elapsedMs >= noSpeechTimeoutMs) {
+                    Log.d("NeuroEdgePcm", "No speech onset after ${elapsedMs}ms (peak=$peakAmplitude)")
+                    if (_state.value == PcmRecorderState.RECORDING) {
+                        stopRecording()
+                    }
+                    return@withContext Result.failure(
+                        NoSpeechTimeoutException("No speech detected during listening window.")
+                    )
                 }
             }
 
             if (_state.value == PcmRecorderState.RECORDING) {
-                stopRecording()
+                val res = stopRecording()
+                if (res.isSuccess && !speechDetectedInSession) {
+                    return@withContext Result.failure(
+                        NoSpeechTimeoutException("No speech detected during listening window.")
+                    )
+                }
+                res
             } else {
                 _lastRecording.value?.let { Result.success(it) }
                     ?: Result.failure(IllegalStateException("Recording stopped before audio was captured."))
@@ -467,7 +541,20 @@ class AndroidLocalPcmRecorder @Inject constructor(
             .setOnAudioFocusChangeListener(focusChangeListener)
             .build()
 
-        val result = audioManager.requestAudioFocus(focusRequest)
+        var result = audioManager.requestAudioFocus(focusRequest)
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED && focusGain == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE) {
+            val duckRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setOnAudioFocusChangeListener(focusChangeListener)
+                .build()
+            result = audioManager.requestAudioFocus(duckRequest)
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                activeFocusRequest = duckRequest
+                _isAudioFocusHeld.value = true
+                return true
+            }
+        }
         val granted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         if (granted) {
             activeFocusRequest = focusRequest

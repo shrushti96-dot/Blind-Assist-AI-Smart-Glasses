@@ -33,6 +33,7 @@ import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
 import com.example.blindassistcompanion.domain.speech.WhisperModelState
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
 import com.example.blindassistcompanion.domain.vision.GemmaModelInfo
+import com.example.blindassistcompanion.domain.vision.ObstacleAlertMonitor
 import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,7 +71,8 @@ data class DashboardUiState(
     val lastTranscript: String? = null,
     val lastResponseText: String? = null,
     val conversationMode: Boolean = false,
-    val pendingEmergencyConfirmation: Boolean = false
+    val pendingEmergencyConfirmation: Boolean = false,
+    val isObstacleMonitoring: Boolean = false
 ) {
     companion object {
         fun from(
@@ -199,13 +201,15 @@ class DashboardViewModel @Inject constructor(
     private val audioArbitrator: AudioArbitrator,
     private val offlineVisualAiEngine: OfflineVisualAiEngine,
     private val resourceGovernor: SystemResourceGovernor,
-    private val cloudUsageRepository: CloudUsageRepository
+    private val cloudUsageRepository: CloudUsageRepository,
+    private val obstacleAlertMonitor: ObstacleAlertMonitor
 ) : ViewModel() {
 
     val runtimeMetrics: StateFlow<Stage3RuntimeMetrics> = resourceGovernor.metrics
     val gemmaModelInfo: StateFlow<GemmaModelInfo> = offlineVisualAiEngine.modelInfo
     val cloudLimits: StateFlow<CloudQuotaLimits> = cloudUsageRepository.limits
     val cloudLedger: StateFlow<CloudUsageLedger> = cloudUsageRepository.ledger
+    val isObstacleMonitoring: StateFlow<Boolean> = obstacleAlertMonitor.isMonitoring
 
     private val _sceneState = MutableStateFlow<SceneDescriptionState>(SceneDescriptionState.Idle)
     val sceneState = _sceneState.asStateFlow()

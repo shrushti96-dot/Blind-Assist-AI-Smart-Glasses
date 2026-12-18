@@ -27,6 +27,7 @@ class MlKitOcrEngine @Inject constructor() : OfflineOcrEngine {
         private const val TAG = "NeuroEdgeOcr"
         private const val BLUR_VARIANCE_THRESHOLD = 38.0f
         private const val DARK_LUMINANCE_THRESHOLD = 28.0f
+        private const val OVEREXPOSED_LUMINANCE_THRESHOLD = 235.0f
     }
 
     private val latinClient by lazy {
@@ -47,6 +48,7 @@ class MlKitOcrEngine @Inject constructor() : OfflineOcrEngine {
                 ?: return@withContext Result.failure(IllegalArgumentException("Unable to decode image for OCR"))
 
             val (sharpness, meanLuma) = estimateSharpnessAndLuma(bitmap)
+            val isOverexposed = meanLuma > OVEREXPOSED_LUMINANCE_THRESHOLD
             val isBlurryOrDark = sharpness < BLUR_VARIANCE_THRESHOLD || meanLuma < DARK_LUMINANCE_THRESHOLD
 
             val inputImage = InputImage.fromBitmap(bitmap, 0)
@@ -57,12 +59,13 @@ class MlKitOcrEngine @Inject constructor() : OfflineOcrEngine {
             val combinedBlocks = collectRawBlocks(latinRes, fromDevanagari = false) +
                 collectRawBlocks(devanagariRes, fromDevanagari = true)
 
-            val merged = OcrReadingOrderFormatter.mergeAndOrderBlocks(combinedBlocks)
+            val paragraphs = OcrReadingOrderFormatter.mergeIntoParagraphs(combinedBlocks)
+            val merged = paragraphs.joinToString(separator = "\n\n") { it.text }.trim()
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
             Log.d(
                 TAG,
-                "OCR completed in ${elapsedMs}ms chars=${merged.length} blocks=${combinedBlocks.size} sharpness=${sharpness.toInt()} luma=${meanLuma.toInt()}"
+                "OCR completed in ${elapsedMs}ms chars=${merged.length} paragraphs=${paragraphs.size} blocks=${combinedBlocks.size} sharpness=${sharpness.toInt()} luma=${meanLuma.toInt()}"
             )
             Result.success(
                 OcrTextResult(
@@ -73,7 +76,9 @@ class MlKitOcrEngine @Inject constructor() : OfflineOcrEngine {
                     isBlurryOrDark = isBlurryOrDark,
                     sharpnessScore = sharpness,
                     meanLuminance = meanLuma,
-                    latencyMs = elapsedMs
+                    latencyMs = elapsedMs,
+                    paragraphs = paragraphs,
+                    isOverexposed = isOverexposed
                 )
             )
         } catch (t: Throwable) {
@@ -88,14 +93,14 @@ class MlKitOcrEngine @Inject constructor() : OfflineOcrEngine {
     }
 
     private fun collectRawBlocks(visionText: Text, fromDevanagari: Boolean): List<RawOcrBlock> {
-        return visionText.textBlocks.flatMap { block ->
+        return visionText.textBlocks.flatMapIndexed { blockIdx, block ->
             if (block.lines.isEmpty()) {
-                val rect = block.boundingBox ?: return@flatMap emptyList()
-                listOf(RawOcrBlock(block.text, rect.left, rect.top, rect.right, rect.bottom, fromDevanagari))
+                val rect = block.boundingBox ?: return@flatMapIndexed emptyList()
+                listOf(RawOcrBlock(block.text, rect.left, rect.top, rect.right, rect.bottom, fromDevanagari, blockIdx))
             } else {
                 block.lines.mapNotNull { line ->
                     val rect = line.boundingBox ?: return@mapNotNull null
-                    RawOcrBlock(line.text, rect.left, rect.top, rect.right, rect.bottom, fromDevanagari)
+                    RawOcrBlock(line.text, rect.left, rect.top, rect.right, rect.bottom, fromDevanagari, blockIdx)
                 }
             }
         }

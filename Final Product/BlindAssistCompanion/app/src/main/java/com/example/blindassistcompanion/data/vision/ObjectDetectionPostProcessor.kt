@@ -75,7 +75,8 @@ object ObjectDetectionPostProcessor {
         count: Int,
         labels: List<String>,
         confidenceThreshold: Float = 0.40f,
-        maxResults: Int = 6
+        maxResults: Int = 6,
+        letterbox: LetterboxTransform? = null
     ): List<DetectedObject> {
         val safeCount = count.coerceIn(0, min(scores.size, min(classes.size, locations.size / 4)))
         val out = mutableListOf<DetectedObject>()
@@ -85,10 +86,17 @@ object ObjectDetectionPostProcessor {
             val classId = classes[i].toInt()
             val label = labels.getOrNull(classId)?.takeIf { it != "???" && it.isNotBlank() } ?: continue
             val base = i * 4
-            val ymin = locations[base].coerceIn(0f, 1f)
-            val xmin = locations[base + 1].coerceIn(0f, 1f)
-            val ymax = locations[base + 2].coerceIn(0f, 1f)
-            val xmax = locations[base + 3].coerceIn(0f, 1f)
+            var ymin = locations[base].coerceIn(0f, 1f)
+            var xmin = locations[base + 1].coerceIn(0f, 1f)
+            var ymax = locations[base + 2].coerceIn(0f, 1f)
+            var xmax = locations[base + 3].coerceIn(0f, 1f)
+            if (letterbox != null && letterbox.scale > 0f && letterbox.sourceWidth > 0 && letterbox.sourceHeight > 0) {
+                val inputSz = letterbox.inputSize.toFloat()
+                xmin = (((xmin * inputSz) - letterbox.padX) / letterbox.scale / letterbox.sourceWidth).coerceIn(0f, 1f)
+                ymin = (((ymin * inputSz) - letterbox.padY) / letterbox.scale / letterbox.sourceHeight).coerceIn(0f, 1f)
+                xmax = (((xmax * inputSz) - letterbox.padX) / letterbox.scale / letterbox.sourceWidth).coerceIn(0f, 1f)
+                ymax = (((ymax * inputSz) - letterbox.padY) / letterbox.scale / letterbox.sourceHeight).coerceIn(0f, 1f)
+            }
             if (xmax <= xmin || ymax <= ymin) continue
             val box = BoundingBoxNormalized(left = xmin, top = ymin, right = xmax, bottom = ymax)
             out.add(

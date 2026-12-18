@@ -17,4 +17,5 @@ interface CameraRepository {
     suspend fun connect(): Result<Unit>
     suspend fun disconnect(): Result<Unit>
     suspend fun captureLatestFrame(): Result<CameraFrame>
+    suspend fun captureHighResStill(): Result<CameraFrame> = captureLatestFrame()
 }

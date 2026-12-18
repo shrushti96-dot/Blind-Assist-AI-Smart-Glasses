@@ -15,4 +15,5 @@ interface CameraSource {
     suspend fun connect(): Result<Unit>
     suspend fun disconnect(): Result<Unit>
     suspend fun captureFrame(): Result<CameraFrame>
+    suspend fun captureHighResStill(): Result<CameraFrame> = captureFrame()
 }

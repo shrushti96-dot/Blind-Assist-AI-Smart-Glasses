@@ -13,6 +13,7 @@ enum class VoiceActionId {
     RECOGNIZE_PERSON,
     NAVIGATE_HOME,
     NAVIGATE_TO_DESTINATION,
+    ASK_NAVIGATION_DESTINATION,
     CURRENT_LOCATION,
     DEVICE_STATUS,
     CHECK_GLASSES,
@@ -22,6 +23,9 @@ enum class VoiceActionId {
     CONFIRM_EMERGENCY,
     CANCEL_EMERGENCY,
     REPEAT_RESPONSE,
+    PAUSE_READING,
+    CONTINUE_READING,
+    REPEAT_READING,
     STOP_AUDIO,
     OPEN_SETTINGS,
     SWITCH_LANGUAGE,
@@ -49,16 +53,20 @@ object VoiceActionRegistry {
         VoiceActionId.IDENTIFY_COLOR to VoiceActionDescriptor(VoiceActionId.IDENTIFY_COLOR, false, false, "Pending color analyzer + camera integration"),
         VoiceActionId.RECOGNIZE_PERSON to VoiceActionDescriptor(VoiceActionId.RECOGNIZE_PERSON, false, false, "Pending MobileFaceNet + camera integration"),
         VoiceActionId.NAVIGATE_HOME to VoiceActionDescriptor(VoiceActionId.NAVIGATE_HOME, true, false, "Google Maps walking intent with saved Home"),
-        VoiceActionId.NAVIGATE_TO_DESTINATION to VoiceActionDescriptor(VoiceActionId.NAVIGATE_TO_DESTINATION, true, false, "Google Maps walking intent with Saved Places/destination"),
+        VoiceActionId.NAVIGATE_TO_DESTINATION to VoiceActionDescriptor(VoiceActionId.NAVIGATE_TO_DESTINATION, true, false, "Google Maps walking intent to any dynamic or saved destination"),
+        VoiceActionId.ASK_NAVIGATION_DESTINATION to VoiceActionDescriptor(VoiceActionId.ASK_NAVIGATION_DESTINATION, true, false, "Spoken clarification for navigation target"),
         VoiceActionId.CURRENT_LOCATION to VoiceActionDescriptor(VoiceActionId.CURRENT_LOCATION, true, false, "Android location availability"),
         VoiceActionId.DEVICE_STATUS to VoiceActionDescriptor(VoiceActionId.DEVICE_STATUS, true, false, "Operational"),
         VoiceActionId.CHECK_GLASSES to VoiceActionDescriptor(VoiceActionId.CHECK_GLASSES, true, false, "Operational"),
         VoiceActionId.CHECK_CAMERA to VoiceActionDescriptor(VoiceActionId.CHECK_CAMERA, true, false, "Operational"),
         VoiceActionId.BATTERY_STATUS to VoiceActionDescriptor(VoiceActionId.BATTERY_STATUS, true, false, "Honest unavailable telemetry"),
-        VoiceActionId.EMERGENCY_HELP to VoiceActionDescriptor(VoiceActionId.EMERGENCY_HELP, true, true, "Operational with confirmation"),
+        VoiceActionId.EMERGENCY_HELP to VoiceActionDescriptor(VoiceActionId.EMERGENCY_HELP, true, true, "Operational with countdown/confirmation"),
         VoiceActionId.CONFIRM_EMERGENCY to VoiceActionDescriptor(VoiceActionId.CONFIRM_EMERGENCY, true, false, "Operational only when SOS confirmation is pending"),
         VoiceActionId.CANCEL_EMERGENCY to VoiceActionDescriptor(VoiceActionId.CANCEL_EMERGENCY, true, false, "Operational"),
         VoiceActionId.REPEAT_RESPONSE to VoiceActionDescriptor(VoiceActionId.REPEAT_RESPONSE, true, false, "Operational"),
+        VoiceActionId.PAUSE_READING to VoiceActionDescriptor(VoiceActionId.PAUSE_READING, true, false, "Operational"),
+        VoiceActionId.CONTINUE_READING to VoiceActionDescriptor(VoiceActionId.CONTINUE_READING, true, false, "Operational"),
+        VoiceActionId.REPEAT_READING to VoiceActionDescriptor(VoiceActionId.REPEAT_READING, true, false, "Operational"),
         VoiceActionId.STOP_AUDIO to VoiceActionDescriptor(VoiceActionId.STOP_AUDIO, true, false, "Operational"),
         VoiceActionId.OPEN_SETTINGS to VoiceActionDescriptor(VoiceActionId.OPEN_SETTINGS, true, false, "Operational"),
         VoiceActionId.SWITCH_LANGUAGE to VoiceActionDescriptor(VoiceActionId.SWITCH_LANGUAGE, true, false, "Operational"),
@@ -81,12 +89,16 @@ sealed interface VoiceCommandIntent {
     data object RecognizePerson : VoiceCommandIntent { override val actionId = VoiceActionId.RECOGNIZE_PERSON }
     data object NavigateHome : VoiceCommandIntent { override val actionId = VoiceActionId.NAVIGATE_HOME }
     data class NavigateToDestination(val destinationQuery: String) : VoiceCommandIntent { override val actionId = VoiceActionId.NAVIGATE_TO_DESTINATION }
+    data object AskNavigationDestination : VoiceCommandIntent { override val actionId = VoiceActionId.ASK_NAVIGATION_DESTINATION }
     data object CurrentLocation : VoiceCommandIntent { override val actionId = VoiceActionId.CURRENT_LOCATION }
     data object CheckDeviceStatus : VoiceCommandIntent { override val actionId = VoiceActionId.DEVICE_STATUS }
     data object CheckGlasses : VoiceCommandIntent { override val actionId = VoiceActionId.CHECK_GLASSES }
     data object CheckCamera : VoiceCommandIntent { override val actionId = VoiceActionId.CHECK_CAMERA }
     data object BatteryStatus : VoiceCommandIntent { override val actionId = VoiceActionId.BATTERY_STATUS }
     data object RepeatLastResponse : VoiceCommandIntent { override val actionId = VoiceActionId.REPEAT_RESPONSE }
+    data object PauseReading : VoiceCommandIntent { override val actionId = VoiceActionId.PAUSE_READING }
+    data object ContinueReading : VoiceCommandIntent { override val actionId = VoiceActionId.CONTINUE_READING }
+    data object RepeatReading : VoiceCommandIntent { override val actionId = VoiceActionId.REPEAT_READING }
     data object StopSpeaking : VoiceCommandIntent { override val actionId = VoiceActionId.STOP_AUDIO }
     data object OpenSettings : VoiceCommandIntent { override val actionId = VoiceActionId.OPEN_SETTINGS }
     data class EmergencyHelp(val requiresConfirmation: Boolean = true) : VoiceCommandIntent { override val actionId = VoiceActionId.EMERGENCY_HELP }
@@ -156,8 +168,30 @@ object VoiceCommandRouter {
 
         if (matchesAny(
                 normalized,
-                "stop speaking", "be quiet", "mute", "shut up", "stop talking", "stop audio",
-                "बोलना बंद", "चुप", "रुकें", "आवाज बंद", "थांबा", "बोलणे थांबवा", "awaz band"
+                "pause reading", "pause reader", "पढ़ना रोको", "वाचन थांबवा"
+            )
+        ) {
+            return VoiceCommandIntent.PauseReading
+        }
+        if (matchesAny(
+                normalized,
+                "continue reading", "resume reading", "keep reading", "आगे पढ़ो", "पढ़ना जारी रखो", "पुढे वाचा"
+            )
+        ) {
+            return VoiceCommandIntent.ContinueReading
+        }
+        if (matchesAny(
+                normalized,
+                "repeat reading", "read again", "read it again", "फिर से पढ़ो", "पुन्हा वाचा"
+            )
+        ) {
+            return VoiceCommandIntent.RepeatReading
+        }
+
+        if (matchesAny(
+                normalized,
+                "stop speaking", "stop reading", "be quiet", "mute", "shut up", "stop talking", "stop audio",
+                "बोलना बंद", "पढ़ना बंद", "चुप", "रुकें", "आवाज बंद", "थांबा", "बोलणे थांबवा", "वाचणे थांबवा", "awaz band"
             )
         ) {
             return VoiceCommandIntent.StopSpeaking
@@ -166,7 +200,7 @@ object VoiceCommandRouter {
         if (matchesAny(
                 normalized,
                 "stop listening", "stop assistant", "exit assistant", "close assistant",
-                "cancel listening", "cancel mic", "stop mic",
+                "cancel listening", "cancel mic", "stop mic", "goodbye", "bye neuro", "cancel",
                 "सुनना बंद", "असिस्टेंट बंद", "माइक बंद", "ऐकणे थांबवा", "असिस्टंट थांबवा"
             )
         ) {
@@ -218,7 +252,7 @@ object VoiceCommandRouter {
         if (matchesAny(
                 normalized,
                 "repeat that", "repeat last response", "repeat", "say again", "say that again", "pardon",
-                "दोहराएं", "फिर से बोलो", "पुन्हा सांगा", "परत सांगा"
+                "दोहराएं", "फिर से बताओ", "फिर से बोलो", "पुन्हा सांग", "पुन्हा सांगा", "परत सांग", "परत सांगा"
             )
         ) {
             return VoiceCommandIntent.RepeatLastResponse
@@ -244,7 +278,11 @@ object VoiceCommandRouter {
         }
 
         extractNavigationDestination(normalized)?.let { dest ->
-            return VoiceCommandIntent.NavigateToDestination(dest)
+            return if (dest == "__AMBIGUOUS__") {
+                VoiceCommandIntent.AskNavigationDestination
+            } else {
+                VoiceCommandIntent.NavigateToDestination(dest)
+            }
         }
 
         if (matchesAny(
@@ -309,6 +347,14 @@ object VoiceCommandRouter {
                 normalized,
                 "read text", "read this", "scan text", "ocr", "what does it say",
                 "टेक्स्ट पढ़ो", "यह पढ़ो", "लिखा हुआ पढ़ो", "मजकूर वाचा", "हे वाचा"
+            ) || containsStemGroup(
+                normalized,
+                listOf("read", "scan", "पढ़", "पढ़ो", "वाच", "वाचा"),
+                listOf(
+                    "text", "flex", "board", "sign", "signboard", "label", "paragraph",
+                    "document", "page", "paper", "card", "letter", "menu", "notice", "written",
+                    "टेक्स्ट", "बोर्ड", "फ्लेक्स", "लिखा", "मजकूर", "फलक", "पाटी", "कागद"
+                )
             )
         ) {
             return VoiceCommandIntent.ReadText
@@ -372,17 +418,75 @@ object VoiceCommandRouter {
     }
 
     private fun extractNavigationDestination(normalized: String): String? {
-        val prefixes = listOf(
-            "navigate to ", "directions to ", "take me to ", "route to ", "walk to ", "go to "
+        if (matchesAny(
+                normalized,
+                "navigate", "start navigation", "navigation", "take me somewhere", "directions",
+                "मुझे कहीं ले चलो", "मला कुठेतरी घेऊन चल"
+            ) && normalized.split(" ").size <= 3
+        ) {
+            return "__AMBIGUOUS__"
+        }
+
+        val englishPrefixes = listOf(
+            "can you navigate me to ", "please navigate me to ", "navigate me to ",
+            "can you navigate to ", "please navigate to ", "navigate to ",
+            "can you take me to ", "please take me to ", "take me to ",
+            "get me directions to ", "directions to ", "route to ",
+            "walk me to ", "walk to ", "head to ", "go to "
         )
-        for (prefix in prefixes) {
-            if (normalized.startsWith(prefix)) {
-                val remainder = normalized.removePrefix(prefix).trim()
-                if (remainder.isNotBlank() && remainder != "home" && remainder != "settings") {
-                    return remainder
+        for (prefix in englishPrefixes) {
+            val idx = normalized.indexOf(prefix)
+            if (idx >= 0) {
+                val raw = normalized.substring(idx + prefix.length).trim()
+                val cleaned = raw
+                    .removePrefix("the ")
+                    .removeSuffix(" please")
+                    .removeSuffix(" now")
+                    .trim()
+                if (cleaned.isNotBlank() && cleaned != "home" && cleaned != "settings" && cleaned != "somewhere") {
+                    return cleaned
+                }
+                if (cleaned == "somewhere") return "__AMBIGUOUS__"
+            }
+        }
+
+        // Hindi natural navigation patterns ("मुझे नोबल हॉस्पिटल हड़पसर ले चलो" / "<place> जाना है")
+        val hindiLeadMarkers = listOf("मुझे ", "कृपया मुझे ")
+        val hindiTrailMarkers = listOf(" ले चलो", " ले जाओ", " जाना है", " का रास्ता बताओ", " तक चलो", " की दिशा बताओ")
+        for (trail in hindiTrailMarkers) {
+            if (normalized.endsWith(trail)) {
+                var body = normalized.removeSuffix(trail).trim()
+                hindiLeadMarkers.forEach { lead ->
+                    if (body.startsWith(lead)) body = body.removePrefix(lead).trim()
+                }
+                body = body.removeSuffix(" के लिए").removeSuffix(" तक").removeSuffix(" में").trim()
+                if (body.isNotBlank() && body != "घर" && body != "कहीं") {
+                    return body
                 }
             }
         }
+
+        // Marathi natural navigation patterns ("मला हडपसरमधील नोबल हॉस्पिटलमध्ये घेऊन चल")
+        val marathiLeadMarkers = listOf("मला ", "कृपया मला ")
+        val marathiTrailMarkers = listOf(" घेऊन चल", " घेऊन जा", " ला जायचे आहे", " ला जायचे", " कडे ने", " चा रस्ता सांग", " पर्यंत चल")
+        for (trail in marathiTrailMarkers) {
+            if (normalized.endsWith(trail)) {
+                var body = normalized.removeSuffix(trail).trim()
+                marathiLeadMarkers.forEach { lead ->
+                    if (body.startsWith(lead)) body = body.removePrefix(lead).trim()
+                }
+                body = body
+                    .removeSuffix("मध्ये")
+                    .removeSuffix("मधे")
+                    .removeSuffix("ला")
+                    .removeSuffix("कडे")
+                    .trim()
+                if (body.isNotBlank() && body != "घरी" && body != "घर" && body != "कुठेतरी") {
+                    return body
+                }
+            }
+        }
+
         return null
     }
 

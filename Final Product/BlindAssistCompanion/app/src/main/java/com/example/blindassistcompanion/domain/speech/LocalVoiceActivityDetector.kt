@@ -31,9 +31,9 @@ object LocalVoiceActivityDetector {
     private const val EXPECTED_SAMPLE_RATE = 16_000
     private const val FRAME_SAMPLES = 320 // 20 ms at 16 kHz
     private const val FRAME_MS = 20L
-    private const val MIN_SPEECH_RMS = 320.0
-    private const val MIN_PEAK_AMPLITUDE = 600
-    private const val MIN_ACTIVE_FRAMES = 6 // 120 ms of voiced activity
+    private const val MIN_SPEECH_RMS = 210.0
+    private const val MIN_PEAK_AMPLITUDE = 420
+    private const val MIN_ACTIVE_FRAMES = 4 // 80 ms of voiced activity
     private const val PRE_SPEECH_MARGIN_SAMPLES = 2_880 // 180 ms
     private const val POST_SPEECH_MARGIN_SAMPLES = 3_520 // 220 ms
 

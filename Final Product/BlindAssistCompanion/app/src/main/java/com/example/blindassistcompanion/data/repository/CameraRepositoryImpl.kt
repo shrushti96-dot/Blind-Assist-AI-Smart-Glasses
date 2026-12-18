@@ -120,4 +120,11 @@ class CameraRepositoryImpl(
         syncSnapshotFrom(source)
         return result
     }
+
+    override suspend fun captureHighResStill(): Result<CameraFrame> {
+        val source = sourceFor(_activeSourceType.value)
+        val result = source.captureHighResStill()
+        syncSnapshotFrom(source)
+        return result
+    }
 }

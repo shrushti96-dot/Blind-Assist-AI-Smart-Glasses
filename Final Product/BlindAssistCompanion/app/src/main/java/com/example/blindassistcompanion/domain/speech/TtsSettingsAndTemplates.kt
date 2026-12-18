@@ -74,11 +74,17 @@ data class TtsPreferences(
     val preferredLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN,
     val autoDetectLanguage: Boolean = true,
     val speechRate: Float = 1.0f,
-    val pitch: Float = 1.0f
+    val pitch: Float = 1.0f,
+    val sessionInactivityTimeoutSec: Int = DEFAULT_INACTIVITY_TIMEOUT_SEC
 ) {
     fun normalized(): TtsPreferences = copy(
         speechRate = speechRate.coerceIn(MIN_RATE, MAX_RATE),
-        pitch = pitch.coerceIn(MIN_PITCH, MAX_PITCH)
+        pitch = pitch.coerceIn(MIN_PITCH, MAX_PITCH),
+        sessionInactivityTimeoutSec = if (sessionInactivityTimeoutSec >= EXTENDED_INACTIVITY_TIMEOUT_SEC) {
+            EXTENDED_INACTIVITY_TIMEOUT_SEC
+        } else {
+            DEFAULT_INACTIVITY_TIMEOUT_SEC
+        }
     )
 
     companion object {
@@ -86,6 +92,8 @@ data class TtsPreferences(
         const val MAX_RATE = 2.0f
         const val MIN_PITCH = 0.5f
         const val MAX_PITCH = 2.0f
+        const val DEFAULT_INACTIVITY_TIMEOUT_SEC = 30
+        const val EXTENDED_INACTIVITY_TIMEOUT_SEC = 60
     }
 }
 

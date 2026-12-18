@@ -1,9 +1,12 @@
 package com.example.blindassistcompanion.presentation.dashboard
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -106,7 +109,9 @@ fun DashboardScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val sceneState by viewModel.sceneState.collectAsState()
+    val isObstacleMonitoring by viewModel.isObstacleMonitoring.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -142,12 +147,30 @@ fun DashboardScreen(
         }
     }
 
+    val obstacleCameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.announceObstacleAlertsStatus()
+    }
+
     fun requestMicAndStartAssistant() {
         val isActiveSession = uiState.sessionState == AssistantSessionState.LISTENING ||
             uiState.sessionState == AssistantSessionState.PROCESSING ||
             uiState.sessionState == AssistantSessionState.SPEAKING
         if (isActiveSession) {
             viewModel.stopOrCancelAssistant()
+            return
+        }
+        val micGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            viewModel.askAiAssistant(
+                onNavigateToDeviceStatus = onNavigateToDeviceStatus,
+                onNavigateToSettings = onNavigateToSettings,
+                onNavigateToConfirmSos = { onNavigateToSos(true) }
+            )
             return
         }
         val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -340,18 +363,42 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         CompactGridFeatureCard(
-                            title = "Obstacle alerts",
-                            accessibilityHint = "Obstacle alerts. Announces local obstacle detector status.",
+                            title = if (isObstacleMonitoring) "Alerts Active" else "Obstacle alerts",
+                            accessibilityHint = if (isObstacleMonitoring) {
+                                "Obstacle alerts currently active. Double tap to stop continuous detection."
+                            } else {
+                                "Obstacle alerts. Starts local camera obstacle detection."
+                            },
                             icon = Icons.Outlined.CenterFocusWeak,
                             modifier = Modifier.weight(1f),
-                            onClick = viewModel::announceObstacleAlertsStatus
+                            onClick = {
+                                val camGranted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (camGranted) {
+                                    viewModel.announceObstacleAlertsStatus()
+                                } else {
+                                    obstacleCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
                         )
                         CompactGridFeatureCard(
                             title = "Read text",
-                            accessibilityHint = "Read text. Captures fresh camera image and reads visible text offline.",
+                            accessibilityHint = "Read text. Captures fresh high resolution image and reads visible text naturally.",
                             icon = Icons.Rounded.CropFree,
                             modifier = Modifier.weight(1f),
-                            onClick = { readTextCameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
+                            onClick = {
+                                val camGranted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (camGranted) {
+                                    viewModel.announceReadTextStatus()
+                                } else {
+                                    readTextCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
                         )
                     }
                     Row(

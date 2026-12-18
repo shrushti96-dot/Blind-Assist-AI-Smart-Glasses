@@ -142,7 +142,7 @@ class LiteRtObjectDetector @Inject constructor(
 
             val outputCount = interp.outputTensorCount
             val objects = if (outputCount >= 4) {
-                runSsdOutputs(interp, inputBuffer)
+                runSsdOutputs(interp, inputBuffer, letterbox)
             } else {
                 runYoloSingleOutput(interp, inputBuffer, letterbox)
             }
@@ -175,7 +175,8 @@ class LiteRtObjectDetector @Inject constructor(
 
     private fun runSsdOutputs(
         interp: Interpreter,
-        inputBuffer: ByteBuffer
+        inputBuffer: ByteBuffer,
+        letterbox: LetterboxTransform
     ): List<com.example.blindassistcompanion.domain.vision.DetectedObject> {
         val locShape = interp.getOutputTensor(0).shape() // [1, N, 4]
         val n = locShape.getOrElse(1) { 25 }
@@ -204,7 +205,8 @@ class LiteRtObjectDetector @Inject constructor(
             classes = classes[0],
             scores = scores[0],
             count = countArr[0].toInt(),
-            labels = labels
+            labels = labels,
+            letterbox = letterbox
         )
     }
 

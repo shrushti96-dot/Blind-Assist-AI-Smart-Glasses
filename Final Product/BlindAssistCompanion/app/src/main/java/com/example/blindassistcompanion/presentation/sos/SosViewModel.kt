@@ -6,6 +6,9 @@ import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.audio.AudioPriority
 import com.example.blindassistcompanion.domain.audio.HapticCue
 import com.example.blindassistcompanion.domain.model.FamilyMember
+import com.example.blindassistcompanion.domain.repository.CallDispatchStatus
+import com.example.blindassistcompanion.domain.repository.EmergencyPreferences
+import com.example.blindassistcompanion.domain.repository.EmergencySettingsRepository
 import com.example.blindassistcompanion.domain.repository.FamilyRepository
 import com.example.blindassistcompanion.domain.repository.SosDeliveryState
 import com.example.blindassistcompanion.domain.repository.SosPlatformGateway
@@ -14,10 +17,12 @@ import com.example.blindassistcompanion.domain.repository.TtsRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -25,8 +30,9 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Emergency SOS ViewModel — operates completely independently of camera availability and AI pipelines.
- * Differentiates call initiated, SMS sent / carrier delivery unconfirmed, and failed dispatch states.
+ * Emergency SOS ViewModel — operates completely independently of camera, AI pipelines, and cloud quotas.
+ * Supports one-time consented 5s-cancellable automated priority dispatch (SMS all + Call #1 primary contact),
+ * bounded location timeout, duplicate suppression, and honest sent/unconfirmed/failed states.
  */
 @HiltViewModel
 class SosViewModel private constructor(
@@ -35,6 +41,7 @@ class SosViewModel private constructor(
     private val sosPlatformGateway: SosPlatformGateway,
     private val audioArbitrator: AudioArbitrator?,
     private val ttsPreferencesRepository: TtsPreferencesRepository?,
+    private val emergencySettingsRepository: EmergencySettingsRepository?,
     @Suppress("UNUSED_PARAMETER") marker: Int
 ) : ViewModel() {
 
@@ -44,13 +51,15 @@ class SosViewModel private constructor(
         ttsRepository: TtsRepository,
         sosPlatformGateway: SosPlatformGateway,
         audioArbitrator: AudioArbitrator,
-        ttsPreferencesRepository: TtsPreferencesRepository
+        ttsPreferencesRepository: TtsPreferencesRepository,
+        emergencySettingsRepository: EmergencySettingsRepository
     ) : this(
         familyRepository = familyRepository,
         ttsRepository = ttsRepository,
         sosPlatformGateway = sosPlatformGateway,
         audioArbitrator = audioArbitrator,
         ttsPreferencesRepository = ttsPreferencesRepository,
+        emergencySettingsRepository = emergencySettingsRepository,
         marker = 0
     )
 
@@ -65,15 +74,47 @@ class SosViewModel private constructor(
         sosPlatformGateway = sosPlatformGateway,
         audioArbitrator = null,
         ttsPreferencesRepository = null,
+        emergencySettingsRepository = null,
         marker = 1
     )
 
-    val emergencyContacts: StateFlow<List<FamilyMember>> = familyRepository.getAllFamilyMembers()
-        .map { members -> members.filter { it.emergencyPriority } }
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    // Convenience constructor for automated priority tests with custom consent settings
+    constructor(
+        familyRepository: FamilyRepository,
+        ttsRepository: TtsRepository,
+        sosPlatformGateway: SosPlatformGateway,
+        emergencySettingsRepository: EmergencySettingsRepository
+    ) : this(
+        familyRepository = familyRepository,
+        ttsRepository = ttsRepository,
+        sosPlatformGateway = sosPlatformGateway,
+        audioArbitrator = null,
+        ttsPreferencesRepository = null,
+        emergencySettingsRepository = emergencySettingsRepository,
+        marker = 2
+    )
+
+    val emergencyPrefs: StateFlow<EmergencyPreferences> = emergencySettingsRepository?.preferences
+        ?: MutableStateFlow(EmergencyPreferences()).asStateFlow()
+
+    val emergencyContacts: StateFlow<List<FamilyMember>> = combine(
+        familyRepository.getAllFamilyMembers().map { members -> members.filter { it.emergencyPriority } },
+        emergencyPrefs
+    ) { contacts, prefs ->
+        val primaryUuid = prefs.primaryContactUuid
+        if (primaryUuid.isNullOrBlank()) {
+            contacts
+        } else {
+            val primary = contacts.firstOrNull { it.uuid == primaryUuid }
+            if (primary != null) listOf(primary) + contacts.filterNot { it.uuid == primaryUuid } else contacts
+        }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val _isSosTriggered = MutableStateFlow(false)
     val isSosTriggered: StateFlow<Boolean> = _isSosTriggered.asStateFlow()
+
+    private val _countdownRemainingSec = MutableStateFlow<Int?>(null)
+    val countdownRemainingSec: StateFlow<Int?> = _countdownRemainingSec.asStateFlow()
 
     private val _statusMessage = MutableStateFlow("")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
@@ -88,6 +129,15 @@ class SosViewModel private constructor(
     val dryRunSummary: StateFlow<String?> = _dryRunSummary.asStateFlow()
 
     private var sosJob: Job? = null
+    private var lastDispatchEpochMs: Long = 0L
+
+    fun setAutoEmergencyConsent(granted: Boolean) {
+        emergencySettingsRepository?.setAutoEmergencyConsent(granted)
+    }
+
+    fun setPrimaryEmergencyContact(uuid: String) {
+        emergencySettingsRepository?.setPrimaryContactUuid(uuid)
+    }
 
     fun setDryRunMode(enabled: Boolean) {
         _isDryRunMode.value = enabled
@@ -98,6 +148,7 @@ class SosViewModel private constructor(
 
     fun resetSosStatus() {
         sosJob?.cancel()
+        _countdownRemainingSec.value = null
         _isSosTriggered.value = false
         _statusMessage.value = ""
         _deliveryState.value = SosDeliveryState.IDLE
@@ -107,10 +158,151 @@ class SosViewModel private constructor(
     fun cancelEmergency() {
         sosJob?.cancel()
         sosJob = null
+        _countdownRemainingSec.value = null
         _isSosTriggered.value = false
         _deliveryState.value = SosDeliveryState.IDLE
         _statusMessage.value = "Emergency SOS cancelled."
         speakEmergency("Emergency SOS cancelled.", HapticCue.STOPPED)
+    }
+
+    /**
+     * Unified hands-free priority SOS:
+     * 5-second cancellable spoken countdown -> bounded location -> SMS all contacts -> call #1 primary contact.
+     */
+    fun triggerAutomatedPrioritySos(skipConsentCheck: Boolean = false) {
+        if (_isSosTriggered.value || _countdownRemainingSec.value != null) return
+        val now = System.currentTimeMillis()
+        if (now - lastDispatchEpochMs < 8_000L && lastDispatchEpochMs > 0L) {
+            _statusMessage.value = "Emergency alert already dispatched moments ago."
+            return
+        }
+
+        val prefs = emergencyPrefs.value
+        val dryRun = _isDryRunMode.value
+        if (!dryRun && !skipConsentCheck && !prefs.autoEmergencyConsentGranted) {
+            _statusMessage.value = "One-time automatic emergency consent is required in SOS settings or tap Send SOS Now."
+            speakEmergency("Please enable one-time emergency consent on screen or tap Send SOS Now.")
+            return
+        }
+
+        _isSosTriggered.value = true
+        sosJob = viewModelScope.launch {
+            try {
+                val ordered = loadOrderedEmergencyContacts()
+                if (ordered.isEmpty()) {
+                    _deliveryState.value = SosDeliveryState.FAILED
+                    _statusMessage.value = "No emergency contacts configured"
+                    speakEmergency("No emergency contacts configured. Please add contacts in settings.")
+                    _isSosTriggered.value = false
+                    return@launch
+                }
+
+                val primary = ordered.first()
+                val countdownSec = prefs.countdownSeconds.coerceIn(3, 10)
+                _deliveryState.value = SosDeliveryState.COUNTDOWN
+                _statusMessage.value = if (dryRun) {
+                    "DRY-RUN countdown: Alerting ${ordered.size} contact(s), primary call ${primary.name} in ${countdownSec}s."
+                } else {
+                    "Emergency alert in ${countdownSec}s: SMS to ${ordered.size} contact(s) & call ${primary.name}. Tap Cancel to abort."
+                }
+                speakEmergency(
+                    "Emergency assistance starting in $countdownSec seconds. Primary contact ${primary.name}. Tap cancel or say cancel emergency to stop.",
+                    HapticCue.URGENT_WARNING
+                )
+
+                for (sec in countdownSec downTo 1) {
+                    _countdownRemainingSec.value = sec
+                    delay(1_000L)
+                }
+                _countdownRemainingSec.value = null
+
+                executePriorityDispatchLocked(ordered, primary, dryRun)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _countdownRemainingSec.value = null
+                _isSosTriggered.value = false
+            }
+        }
+    }
+
+    private suspend fun loadOrderedEmergencyContacts(): List<FamilyMember> {
+        val raw = familyRepository.getAllFamilyMembers().first()
+            .filter { it.emergencyPriority && it.phoneNumber.isNotBlank() }
+            .distinctBy { it.phoneNumber.filter { ch -> ch.isDigit() || ch == '+' } }
+        val primaryUuid = emergencyPrefs.value.primaryContactUuid
+        if (primaryUuid.isNullOrBlank()) return raw
+        val primary = raw.firstOrNull { it.uuid == primaryUuid }
+        return if (primary != null) listOf(primary) + raw.filterNot { it.uuid == primaryUuid } else raw
+    }
+
+    private suspend fun executePriorityDispatchLocked(
+        ordered: List<FamilyMember>,
+        primary: FamilyMember,
+        dryRun: Boolean
+    ) {
+        val location = sosPlatformGateway.getBoundedLocation(timeoutMs = 4_000L)
+        val locationLine = if (location != null) {
+            "https://maps.google.com/?q=${location.latitude},${location.longitude}"
+        } else {
+            "(Location unavailable)"
+        }
+        val message = "EMERGENCY SOS: I need help! Location: $locationLine"
+
+        if (dryRun) {
+            lastDispatchEpochMs = System.currentTimeMillis()
+            _dryRunSummary.value =
+                "DRY-RUN ONLY — SMS would go to ${ordered.size} contact(s) (${ordered.joinToString { it.name }}); Call #1 primary: ${primary.name} (${primary.phoneNumber}). Msg: $message"
+            _deliveryState.value = SosDeliveryState.IDLE
+            _statusMessage.value = "DRY-RUN: Would SMS ${ordered.size} contact(s) and call ${primary.name}."
+            speakEmergency("Dry run complete. Would message ${ordered.size} contacts and call ${primary.name}.")
+            _isSosTriggered.value = false
+            return
+        }
+
+        if (sosPlatformGateway.isAirplaneModeEnabled()) {
+            _deliveryState.value = SosDeliveryState.FAILED
+            _statusMessage.value = "Failed: Airplane Mode is active."
+            speakEmergency("Emergency alert failed because Airplane Mode is enabled.")
+            _isSosTriggered.value = false
+            return
+        }
+        if (!sosPlatformGateway.isCellularAvailable()) {
+            _deliveryState.value = SosDeliveryState.FAILED
+            _statusMessage.value = "Failed: Cellular network or SIM unavailable."
+            speakEmergency("Emergency alert failed because cellular network or SIM card is unavailable.")
+            _isSosTriggered.value = false
+            return
+        }
+
+        _statusMessage.value = "Dispatching SOS SMS to ${ordered.size} contact(s)..."
+        var sentCount = 0
+        var failedCount = 0
+        ordered.forEach { contact ->
+            val smsRes = sosPlatformGateway.sendSms(contact.phoneNumber, message)
+            if (smsRes.isSuccess) sentCount++ else failedCount++
+        }
+
+        val callRes = sosPlatformGateway.placeEmergencyCall(primary.phoneNumber, allowDirectCall = true)
+        lastDispatchEpochMs = System.currentTimeMillis()
+
+        val callStatusText = when (callRes.getOrNull()) {
+            CallDispatchStatus.DIRECT_CALL_INITIATED -> "Calling ${primary.name}"
+            CallDispatchStatus.DIALER_OPENED -> "Dialer opened for ${primary.name}"
+            null -> "Call launch failed"
+        }
+
+        if (sentCount > 0 || callRes.isSuccess) {
+            _deliveryState.value = if (sentCount > 0) SosDeliveryState.DELIVERY_UNCONFIRMED else SosDeliveryState.CALL_INITIATED
+            _statusMessage.value = "SMS submitted: $sentCount/${ordered.size} ($failedCount failed) · $callStatusText"
+            speakEmergency(
+                "Emergency SMS submitted for $sentCount contacts. $callStatusText. ${if (location == null) "GPS location unavailable." else ""}".trim(),
+                HapticCue.URGENT_WARNING
+            )
+        } else {
+            _deliveryState.value = SosDeliveryState.FAILED
+            _statusMessage.value = "Failed both emergency SMS and call dispatch."
+            speakEmergency("Emergency alert failed. Check SIM signal and SMS or Phone permissions.")
+            _isSosTriggered.value = false
+        }
     }
 
     fun callPrimaryContact() {

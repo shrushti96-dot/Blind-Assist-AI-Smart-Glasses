@@ -82,37 +82,48 @@ fun SosScreen(
     val deliveryState by viewModel.deliveryState.collectAsState()
     val isDryRunMode by viewModel.isDryRunMode.collectAsState()
     val dryRunSummary by viewModel.dryRunSummary.collectAsState()
+    val emergencyPrefs by viewModel.emergencyPrefs.collectAsState()
+    val countdownSec by viewModel.countdownRemainingSec.collectAsState()
 
     var showConfirmDialog by remember { mutableStateOf(false) }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val granted = permissions[Manifest.permission.SEND_SMS] ?: false
-        if (granted || isDryRunMode) {
-            viewModel.triggerSos()
+        val smsGranted = permissions[Manifest.permission.SEND_SMS] ?: false
+        if (smsGranted || isDryRunMode) {
+            if (emergencyPrefs.autoEmergencyConsentGranted || autoTrigger) {
+                viewModel.triggerAutomatedPrioritySos(skipConsentCheck = true)
+            } else {
+                viewModel.triggerSos()
+            }
         } else {
             viewModel.cancelEmergency()
         }
     }
 
-    fun requestPermissionsAndTriggerSos() {
+    fun requestPermissionsAndTriggerSos(automated: Boolean = emergencyPrefs.autoEmergencyConsentGranted) {
         if (isDryRunMode) {
-            viewModel.triggerSos()
+            if (automated) viewModel.triggerAutomatedPrioritySos(skipConsentCheck = true) else viewModel.triggerSos()
             return
         }
         permissionsLauncher.launch(
             arrayOf(
                 Manifest.permission.SEND_SMS,
+                Manifest.permission.CALL_PHONE,
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION
             )
         )
     }
 
-    LaunchedEffect(autoTrigger) {
-        if (autoTrigger && !isSosTriggered) {
-            showConfirmDialog = true
+    LaunchedEffect(autoTrigger, emergencyPrefs.autoEmergencyConsentGranted) {
+        if (autoTrigger && !isSosTriggered && countdownSec == null) {
+            if (emergencyPrefs.autoEmergencyConsentGranted) {
+                requestPermissionsAndTriggerSos(automated = true)
+            } else {
+                showConfirmDialog = true
+            }
         }
     }
 
@@ -257,13 +268,34 @@ fun SosScreen(
             }
 
             item {
-                // Working, non-voice accessible manual fallback buttons
+                // Unified Priority SOS Action + accessible non-visual cancel / one-time consent
+                Button(
+                    onClick = { requestPermissionsAndTriggerSos(automated = true) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 58.dp)
+                        .semantics { contentDescription = "Start automated SOS: 5 second countdown, SMS all contacts, call primary contact" },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SosEmergencyRed,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = countdownSec?.let { "CANCEL / DISPATCH IN ${it}s" } ?: "Auto SOS (SMS All + Call #1)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
                         onClick = { viewModel.callPrimaryContact() },
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 56.dp)
+                            .defaultMinSize(minHeight = 52.dp)
                             .semantics { contentDescription = "Open phone dialer for primary emergency contact" },
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -271,22 +303,50 @@ fun SosScreen(
                             contentColor = SosOnTeal
                         )
                     ) {
-                        Text("Call Contact", fontWeight = FontWeight.Bold)
+                        Text("Call #1", fontWeight = FontWeight.Bold)
                     }
                     Button(
-                        onClick = { requestPermissionsAndTriggerSos() },
+                        onClick = { requestPermissionsAndTriggerSos(automated = false) },
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 56.dp)
+                            .defaultMinSize(minHeight = 52.dp)
                             .semantics { contentDescription = "Send emergency SMS alerts with location" },
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = SosEmergencyRed,
+                            containerColor = Color(0xFF422228),
                             contentColor = Color.White
                         )
                     ) {
-                        Text("Send SMS Now", fontWeight = FontWeight.Bold)
+                        Text("SMS All", fontWeight = FontWeight.Bold)
                     }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF2C2C3C), RoundedCornerShape(14.dp))
+                        .background(SosCardBg, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Auto Voice SOS Consent", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("Allows voice SOS to start 5s countdown without screen selection.", color = SosMutedText, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = emergencyPrefs.autoEmergencyConsentGranted,
+                        onCheckedChange = { viewModel.setAutoEmergencyConsent(it) },
+                        modifier = Modifier.semantics { contentDescription = "One-time automatic emergency SOS consent" },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SosOnTeal,
+                            checkedTrackColor = SosAccentTeal,
+                            uncheckedThumbColor = SosMutedText,
+                            uncheckedTrackColor = Color(0xFF2C2C3C)
+                        )
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -423,9 +483,29 @@ fun SosScreen(
 
                         Spacer(modifier = Modifier.width(16.dp))
 
-                        Column {
-                            Text(contact.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text("${contact.relationship} · ${contact.phoneNumber}", color = SosMutedText, fontSize = 14.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                val isPrimary = emergencyContacts.firstOrNull()?.uuid == contact.uuid
+                                Text(
+                                    text = if (isPrimary) "${contact.name} (#1 Primary)" else contact.name,
+                                    color = if (isPrimary) SosAccentTeal else Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                                Text("${contact.relationship} · ${contact.phoneNumber}", color = SosMutedText, fontSize = 14.sp)
+                            }
+                            if (emergencyContacts.firstOrNull()?.uuid != contact.uuid) {
+                                OutlinedButton(
+                                    onClick = { viewModel.setPrimaryEmergencyContact(contact.uuid) },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Text("Set #1", color = Color.White, fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }

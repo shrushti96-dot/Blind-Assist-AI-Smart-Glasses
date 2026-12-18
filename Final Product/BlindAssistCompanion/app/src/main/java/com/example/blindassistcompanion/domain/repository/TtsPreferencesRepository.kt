@@ -11,4 +11,5 @@ interface TtsPreferencesRepository {
     fun setAutoDetectLanguage(enabled: Boolean) {}
     fun setSpeechRate(rate: Float)
     fun setPitch(pitch: Float)
+    fun setSessionInactivityTimeoutSec(seconds: Int) {}
 }

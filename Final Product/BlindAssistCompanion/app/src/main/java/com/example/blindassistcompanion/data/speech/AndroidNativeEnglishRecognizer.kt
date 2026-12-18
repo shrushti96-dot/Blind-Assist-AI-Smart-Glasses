@@ -13,6 +13,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.blindassistcompanion.domain.repository.NoSpeechTimeoutException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -126,7 +127,14 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
                             cleanupRecognizer(recognizer)
                             activeContinuation = null
                             if (cont.isActive) {
-                                cont.resume(Result.failure(IllegalStateException(desc)))
+                                val errObj: Throwable = if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                                ) {
+                                    NoSpeechTimeoutException(desc)
+                                } else {
+                                    IllegalStateException(desc)
+                                }
+                                cont.resume(Result.failure(errObj))
                             }
                         }
 
@@ -179,7 +187,7 @@ class AndroidNativeEnglishRecognizer @Inject constructor(
 
         if (outcome == null) {
             cancel()
-            return Result.failure(IllegalStateException("Native English recognition timed out."))
+            return Result.failure(NoSpeechTimeoutException("Native English recognition timed out."))
         }
         return outcome
     }

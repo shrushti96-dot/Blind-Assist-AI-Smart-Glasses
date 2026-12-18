@@ -19,7 +19,8 @@ import javax.inject.Singleton
 data class VisualPipelineExecutionResult(
     val spokenText: String,
     val preferredSpeechLocale: SupportedTtsLocale,
-    val providerSummary: String
+    val providerSummary: String,
+    val ocrResult: OcrTextResult? = null
 )
 
 /**
@@ -87,7 +88,7 @@ class VisualPipelineCoordinator @Inject constructor(
     suspend fun readTextFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
         pipelineMutex.withLock {
             val e2eStart = System.nanoTime()
-            val frame = captureFreshFrameOrError(locale)
+            var frame = captureStillForOcrOrError()
                 ?: return@withLock VisualPipelineExecutionResult(
                     spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
                     preferredSpeechLocale = locale,
@@ -95,7 +96,17 @@ class VisualPipelineCoordinator @Inject constructor(
                 )
             val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
 
-            val ocrRes = ocrEngine.recognizeText(frame.imageBytes)
+            var ocrRes = ocrEngine.recognizeText(frame.imageBytes)
+            // One bounded quality retry on high-res still if frame is blurry/exposed & empty
+            val firstOcr = ocrRes.getOrNull()
+            if (firstOcr != null && firstOcr.fullText.isBlank() && (firstOcr.isBlurryOrDark || firstOcr.isOverexposed)) {
+                val retryFrame = captureStillForOcrOrError()
+                if (retryFrame != null) {
+                    frame = retryFrame
+                    ocrRes = ocrEngine.recognizeText(frame.imageBytes)
+                }
+            }
+
             val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
             if (ocrRes.isFailure) {
                 resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, endToEndMs = e2eMs, note = "OCR failed")
@@ -115,21 +126,30 @@ class VisualPipelineCoordinator @Inject constructor(
                 cameraCaptureMs = camMs,
                 ocrMs = ocr.latencyMs,
                 endToEndMs = e2eMs,
-                note = "ML Kit OCR v2"
+                note = "ML Kit OCR v2 (Still)"
             )
 
             if (ocr.fullText.isBlank()) {
-                val emptyReply = if (ocr.isBlurryOrDark) {
-                    when (locale) {
-                        SupportedTtsLocale.EN_IN -> "The image looks blurry or dark. Hold the camera steady in better light and try again."
-                        SupportedTtsLocale.HI_IN -> "तस्वीर धुंधली या अंधेरी दिख रही है। कृपया कैमरा स्थिर रखकर बेहतर रोशनी में फिर कोशिश करें।"
-                        SupportedTtsLocale.MR_IN -> "प्रतिमा अस्पष्ट किंवा अंधुक दिसत आहे. कृपया कॅमेरा स्थिर धरून पुन्हा प्रयत्न करा."
+                val emptyReply = when {
+                    ocr.isOverexposed -> when (locale) {
+                        SupportedTtsLocale.EN_IN -> "Strong glare or bright light detected. Tilt the camera slightly away from the reflection and try again."
+                        SupportedTtsLocale.HI_IN -> "तेज चमक दिख रही है। कृपया कैमरा थोड़ा तिरछा करके फिर कोशिश करें।"
+                        SupportedTtsLocale.MR_IN -> "जास्त चमक दिसत आहे. कृपया कॅमेरा थोडा वाकवून पुन्हा प्रयत्न करा."
                     }
-                } else {
-                    when (locale) {
-                        SupportedTtsLocale.EN_IN -> "No readable printed text found."
-                        SupportedTtsLocale.HI_IN -> "सामने कोई पढ़ने योग्य टेक्स्ट नहीं मिला।"
-                        SupportedTtsLocale.MR_IN -> "समोर वाचण्यायोग्य मजकूर आढळला नाही."
+                    ocr.meanLuminance < 28.0f -> when (locale) {
+                        SupportedTtsLocale.EN_IN -> "The area is too dark to read text. Add light and try again."
+                        SupportedTtsLocale.HI_IN -> "रोशनी बहुत कम है। बेहतर रोशनी में फिर कोशिश करें।"
+                        SupportedTtsLocale.MR_IN -> "खूप अंधार आहे. कृपया चांगल्या प्रकाशात पुन्हा प्रयत्न करा."
+                    }
+                    ocr.isBlurryOrDark -> when (locale) {
+                        SupportedTtsLocale.EN_IN -> "The image looks blurry. Hold the phone steady about 30 centimeters from the text and try again."
+                        SupportedTtsLocale.HI_IN -> "तस्वीर धुंधली दिख रही है। कृपया कैमरा स्थिर रखकर फिर कोशिश करें।"
+                        SupportedTtsLocale.MR_IN -> "प्रतिमा अस्पष्ट दिसत आहे. कृपया कॅमेरा स्थिर धरून पुन्हा प्रयत्न करा."
+                    }
+                    else -> when (locale) {
+                        SupportedTtsLocale.EN_IN -> "No clear printed text found in front of the camera."
+                        SupportedTtsLocale.HI_IN -> "कैमरे के सामने कोई स्पष्ट पढ़ने योग्य टेक्स्ट नहीं मिला।"
+                        SupportedTtsLocale.MR_IN -> "कॅमेऱ्यासमोर स्पष्ट वाचण्यायोग्य मजकूर आढळला नाही."
                     }
                 }
                 return@withLock VisualPipelineExecutionResult(emptyReply, locale, "ML Kit OCR (${ocr.latencyMs} ms)")
@@ -145,7 +165,8 @@ class VisualPipelineCoordinator @Inject constructor(
             VisualPipelineExecutionResult(
                 spokenText = cleanForSpeech,
                 preferredSpeechLocale = readLocale,
-                providerSummary = "ML Kit OCR (${ocr.latencyMs} ms)"
+                providerSummary = "ML Kit OCR (${ocr.latencyMs} ms)",
+                ocrResult = ocr
             )
         }
 
@@ -289,6 +310,12 @@ class VisualPipelineCoordinator @Inject constructor(
         }
         val combined = if (yoloSummary.isNotBlank()) "$prefix $yoloSummary" else prefix
         VisualPipelineExecutionResult(combined, locale, blockedCloudReason ?: "Gemma not imported")
+    }
+
+    private suspend fun captureStillForOcrOrError(): CameraFrame? {
+        val res = cameraRepository.captureHighResStill()
+        val frame = res.getOrNull() ?: return null
+        return if (frame.imageBytes.isEmpty()) null else frame
     }
 
     private suspend fun captureFreshFrameOrError(locale: SupportedTtsLocale): CameraFrame? {

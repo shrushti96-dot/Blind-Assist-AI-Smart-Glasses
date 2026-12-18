@@ -4,12 +4,20 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.util.Log
 import android.util.Size
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -32,9 +40,11 @@ import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
+import kotlin.math.max
 
 @Singleton
 class ForegroundCameraLifecycleHolder @Inject constructor() {
@@ -80,7 +90,10 @@ class PhoneCameraSource @Inject constructor(
     companion object {
         private const val TAG = "NeuroEdgeCameraX"
         private const val CAPTURE_WAIT_MS = 2_800L
+        private const val STILL_CAPTURE_WAIT_MS = 5_000L
         private const val JPEG_QUALITY = 86
+        private const val STILL_JPEG_QUALITY = 92
+        private const val MAX_STILL_LONG_EDGE_PX = 2_048
     }
 
     override val sourceType: CameraSourceType = CameraSourceType.PHONE_CAMERAX
@@ -105,6 +118,10 @@ class PhoneCameraSource @Inject constructor(
 
     @Volatile
     private var cameraProvider: ProcessCameraProvider? = null
+    @Volatile
+    private var boundCamera: Camera? = null
+    @Volatile
+    private var imageCaptureUseCase: ImageCapture? = null
     @Volatile
     private var lastFrameEpochMs: Long = 0L
 
@@ -155,10 +172,31 @@ class PhoneCameraSource @Inject constructor(
                     processImageProxy(imageProxy)
                 }
 
+                val stillSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1920, 1080),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+                val stillCapture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setResolutionSelector(stillSelector)
+                    .setJpegQuality(STILL_JPEG_QUALITY)
+                    .build()
+
                 provider.unbindAll()
-                provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+                val camera = provider.bindToLifecycle(
+                    owner,
+                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    analysis,
+                    stillCapture
+                )
+                boundCamera = camera
+                imageCaptureUseCase = stillCapture
                 _connectionState.value = CameraConnectionState.Connected
-                Log.d(TAG, "CameraX rear camera bound (640x480 RGBA, KEEP_ONLY_LATEST)")
+                Log.d(TAG, "CameraX rear camera bound (640x480 ImageAnalysis + High-Res ImageCapture)")
                 Result.success(Unit)
             } catch (t: Throwable) {
                 val msg = t.localizedMessage ?: "Failed starting CameraX rear camera."
@@ -216,8 +254,129 @@ class PhoneCameraSource @Inject constructor(
         return Result.success(fresh)
     }
 
+    override suspend fun captureHighResStill(): Result<CameraFrame> {
+        val requestStartMs = System.currentTimeMillis()
+        if (_connectionState.value != CameraConnectionState.Connected || cameraProvider == null || imageCaptureUseCase == null) {
+            val connRes = connect()
+            if (connRes.isFailure) {
+                return Result.failure(
+                    connRes.exceptionOrNull() ?: IllegalStateException("Phone camera unavailable for text reading.")
+                )
+            }
+        }
+
+        val capture = imageCaptureUseCase ?: return captureFrame()
+        triggerCenterAutofocus()
+
+        val stillResult = withTimeoutOrNull(STILL_CAPTURE_WAIT_MS) {
+            suspendCancellableCoroutine<Result<CameraFrame>> { cont ->
+                capture.takePicture(
+                    analysisExecutor,
+                    object : ImageCapture.OnImageCapturedCallback() {
+                        override fun onCaptureSuccess(image: ImageProxy) {
+                            val res = decodeStillImageProxy(image)
+                            image.close()
+                            if (cont.isActive) cont.resume(res)
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            Log.w(TAG, "High-res still capture error (${exception.imageCaptureError}): ${exception.message}")
+                            if (cont.isActive) cont.resume(Result.failure(exception))
+                        }
+                    }
+                )
+            }
+        }
+
+        if (stillResult != null && stillResult.isSuccess) {
+            val frame = stillResult.getOrThrow()
+            val latency = (System.currentTimeMillis() - requestStartMs).coerceAtLeast(1L)
+            _measuredLatencyMs.value = latency
+            Log.d(TAG, "High-res OCR still captured ${frame.width}x${frame.height} latency=${latency}ms")
+            return Result.success(frame)
+        }
+
+        Log.w(TAG, "Still capture fallback to live ImageAnalysis frame")
+        return captureFrame()
+    }
+
+    private suspend fun triggerCenterAutofocus() {
+        val camera = boundCamera ?: return
+        withTimeoutOrNull(900L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                try {
+                    val factory = SurfaceOrientedMeteringPointFactory(1.0f, 1.0f)
+                    val point = factory.createPoint(0.5f, 0.5f)
+                    val action = FocusMeteringAction.Builder(
+                        point,
+                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                    )
+                        .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                        .build()
+                    val future = camera.cameraControl.startFocusAndMetering(action)
+                    future.addListener(
+                        { if (cont.isActive) cont.resume(Unit) },
+                        ContextCompat.getMainExecutor(context)
+                    )
+                } catch (_: Exception) {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
+        }
+    }
+
+    private fun decodeStillImageProxy(image: ImageProxy): Result<CameraFrame> {
+        return try {
+            val now = System.currentTimeMillis()
+            val buffer = image.planes.firstOrNull()?.buffer
+                ?: return Result.failure(IllegalStateException("Still capture buffer empty."))
+            val jpegBytes = ByteArray(buffer.remaining())
+            buffer.get(jpegBytes)
+
+            val raw = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+                ?: return Result.failure(IllegalStateException("Unable to decode still JPEG."))
+
+            val rot = image.imageInfo.rotationDegrees
+            val upright = if (rot != 0) {
+                val matrix = Matrix().apply { postRotate(rot.toFloat()) }
+                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true).also { raw.recycle() }
+            } else {
+                raw
+            }
+
+            val longEdge = max(upright.width, upright.height)
+            val normalizedBitmap = if (longEdge > MAX_STILL_LONG_EDGE_PX) {
+                val scale = MAX_STILL_LONG_EDGE_PX.toFloat() / longEdge.toFloat()
+                val dstW = (upright.width * scale).toInt().coerceAtLeast(1)
+                val dstH = (upright.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(upright, dstW, dstH, true).also { upright.recycle() }
+            } else {
+                upright
+            }
+
+            val outStream = ByteArrayOutputStream()
+            normalizedBitmap.compress(Bitmap.CompressFormat.JPEG, STILL_JPEG_QUALITY, outStream)
+            val frame = CameraFrame(
+                imageBytes = outStream.toByteArray(),
+                width = normalizedBitmap.width,
+                height = normalizedBitmap.height,
+                capturedAtEpochMs = now,
+                receivedAtEpochMs = now,
+                sourceType = CameraSourceType.PHONE_CAMERAX,
+                isTestSample = false,
+                rotationDegrees = 0
+            )
+            normalizedBitmap.recycle()
+            Result.success(frame)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
     private fun releaseCameraBinding() {
         runCatching { cameraProvider?.unbindAll() }
+        boundCamera = null
+        imageCaptureUseCase = null
         _measuredFps.value = null
         _measuredLatencyMs.value = null
     }

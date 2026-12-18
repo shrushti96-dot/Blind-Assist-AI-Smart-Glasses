@@ -42,6 +42,11 @@ interface LocalObjectDetector {
     fun unload()
 }
 
+data class OcrParagraph(
+    val text: String,
+    val isHeading: Boolean = false
+)
+
 data class OcrTextResult(
     val fullText: String,
     val blockCount: Int,
@@ -50,7 +55,9 @@ data class OcrTextResult(
     val isBlurryOrDark: Boolean,
     val sharpnessScore: Float,
     val meanLuminance: Float,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val paragraphs: List<OcrParagraph> = emptyList(),
+    val isOverexposed: Boolean = false
 )
 
 interface OfflineOcrEngine {

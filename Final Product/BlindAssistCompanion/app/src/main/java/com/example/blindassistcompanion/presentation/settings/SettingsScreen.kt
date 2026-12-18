@@ -64,6 +64,7 @@ import com.example.blindassistcompanion.domain.cloud.CloudOperatingMode
 import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
 import com.example.blindassistcompanion.domain.navigation.SavedPlacesRepository
+import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
@@ -86,7 +87,8 @@ class AssistiveAudioSettingsViewModel @Inject constructor(
     private val assistantSessionStateMachine: AssistantSessionStateMachine,
     private val savedPlacesRepository: SavedPlacesRepository,
     private val offlineVisualAiEngine: OfflineVisualAiEngine,
-    private val cloudUsageRepository: CloudUsageRepository
+    private val cloudUsageRepository: CloudUsageRepository,
+    private val ttsPreferencesRepository: TtsPreferencesRepository
 ) : ViewModel() {
     val isBluetoothConnected = audioArbitrator.isBluetoothAudioConnected
     val bluetoothDeviceName = audioArbitrator.bluetoothDeviceName
@@ -164,6 +166,10 @@ class AssistiveAudioSettingsViewModel @Inject constructor(
 
     fun resetCloudUsageCounters() {
         cloudUsageRepository.resetUsageAndCooldowns()
+    }
+
+    fun setSessionInactivityTimeoutSec(seconds: Int) {
+        ttsPreferencesRepository.setSessionInactivityTimeoutSec(seconds)
     }
 }
 
@@ -890,6 +896,35 @@ fun SettingsScreen(
                             uncheckedTrackColor = Color(0xFF2B2E42)
                         )
                     )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Listening Inactivity Timeout: ${prefs.sessionInactivityTimeoutSec} seconds",
+                    color = Color(0xFFD5D9E4),
+                    fontSize = 12.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(30, 60).forEach { timeoutSec ->
+                        val selected = prefs.sessionInactivityTimeoutSec == timeoutSec
+                        OutlinedButton(
+                            onClick = { audioSettingsViewModel.setSessionInactivityTimeoutSec(timeoutSec) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Set listening inactivity timeout to $timeoutSec seconds" }
+                        ) {
+                            Text(
+                                text = "${timeoutSec}s",
+                                color = if (selected) SettingsAccentTeal else Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
                 }
             }
 

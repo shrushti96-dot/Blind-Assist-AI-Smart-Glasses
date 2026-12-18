@@ -22,6 +22,7 @@ class SharedPreferencesTtsPreferencesRepository @Inject constructor(
         private const val KEY_AUTO_DETECT_LANGUAGE = "auto_detect_language"
         private const val KEY_RATE = "speech_rate"
         private const val KEY_PITCH = "pitch"
+        private const val KEY_INACTIVITY_TIMEOUT_SEC = "session_inactivity_timeout_sec"
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -34,11 +35,13 @@ class SharedPreferencesTtsPreferencesRepository @Inject constructor(
         val autoDetect = prefs.getBoolean(KEY_AUTO_DETECT_LANGUAGE, true)
         val rate = prefs.getFloat(KEY_RATE, 1.0f)
         val pitch = prefs.getFloat(KEY_PITCH, 1.0f)
+        val timeoutSec = prefs.getInt(KEY_INACTIVITY_TIMEOUT_SEC, TtsPreferences.DEFAULT_INACTIVITY_TIMEOUT_SEC)
         return TtsPreferences(
             preferredLocale = SupportedTtsLocale.fromTag(localeTag),
             autoDetectLanguage = autoDetect,
             speechRate = rate,
-            pitch = pitch
+            pitch = pitch,
+            sessionInactivityTimeoutSec = timeoutSec
         ).normalized()
     }
 
@@ -62,5 +65,15 @@ class SharedPreferencesTtsPreferencesRepository @Inject constructor(
         val clamped = pitch.coerceIn(TtsPreferences.MIN_PITCH, TtsPreferences.MAX_PITCH)
         prefs.edit().putFloat(KEY_PITCH, clamped).apply()
         _preferences.value = _preferences.value.copy(pitch = clamped).normalized()
+    }
+
+    override fun setSessionInactivityTimeoutSec(seconds: Int) {
+        val normalizedSec = if (seconds >= TtsPreferences.EXTENDED_INACTIVITY_TIMEOUT_SEC) {
+            TtsPreferences.EXTENDED_INACTIVITY_TIMEOUT_SEC
+        } else {
+            TtsPreferences.DEFAULT_INACTIVITY_TIMEOUT_SEC
+        }
+        prefs.edit().putInt(KEY_INACTIVITY_TIMEOUT_SEC, normalizedSec).apply()
+        _preferences.value = _preferences.value.copy(sessionInactivityTimeoutSec = normalizedSec).normalized()
     }
 }

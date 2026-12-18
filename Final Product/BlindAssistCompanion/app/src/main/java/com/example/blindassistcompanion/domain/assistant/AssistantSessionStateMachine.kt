@@ -10,10 +10,13 @@ import com.example.blindassistcompanion.domain.model.CameraConnectionState
 import com.example.blindassistcompanion.domain.navigation.NavigationCoordinator
 import com.example.blindassistcompanion.domain.navigation.NavigationLaunchOutcome
 import com.example.blindassistcompanion.domain.repository.CameraRepository
+import com.example.blindassistcompanion.domain.repository.EmergencySettingsRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
+import com.example.blindassistcompanion.domain.repository.NoSpeechTimeoutException
 import com.example.blindassistcompanion.domain.repository.SosPlatformGateway
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.WhisperModelManager
+import com.example.blindassistcompanion.domain.speech.AccessibleReadingController
 import com.example.blindassistcompanion.domain.speech.HybridSpeechResult
 import com.example.blindassistcompanion.domain.speech.OfflineSetupRequiredException
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
@@ -24,6 +27,7 @@ import com.example.blindassistcompanion.domain.speech.VoiceCommandRouter
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
 import com.example.blindassistcompanion.domain.speech.WarningTemplates
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
+import com.example.blindassistcompanion.domain.vision.ObstacleAlertMonitor
 import com.example.blindassistcompanion.domain.vision.VisualPipelineCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -135,6 +139,12 @@ object LocalizedAssistiveMessages {
         SupportedTtsLocale.MR_IN -> "आपत्कालीन विनंती रद्द केली आहे."
     }
 
+    fun sessionTimedOut(locale: SupportedTtsLocale): String = when (locale) {
+        SupportedTtsLocale.EN_IN -> "Listening ended due to inactivity."
+        SupportedTtsLocale.HI_IN -> "निष्क्रियता के कारण असिस्टेंट सुनना बंद हो गया है।"
+        SupportedTtsLocale.MR_IN -> "निष्क्रियतेमुळे असिस्टंट ऐकणे थांबले आहे."
+    }
+
     fun helpCommands(locale: SupportedTtsLocale): String = when (locale) {
         SupportedTtsLocale.EN_IN -> "You can say: describe surroundings, device status, check glasses, navigate home, current location, read text, open settings, emergency help, or stop assistant."
         SupportedTtsLocale.HI_IN -> "आप कह सकते हैं: मेरे सामने क्या है, डिवाइस या चश्मे की स्थिति, घर चलो, मेरी लोकेशन, टेक्स्ट पढ़ो, सेटिंग्स खोलो, आपातकालीन मदद, या असिस्टेंट बंद करो।"
@@ -155,7 +165,10 @@ class AssistantSessionStateMachine(
     private val navigationCoordinator: NavigationCoordinator? = null,
     private val sosPlatformGateway: SosPlatformGateway? = null,
     private val visualPipelineCoordinator: VisualPipelineCoordinator? = null,
-    defaultConversationMode: Boolean = false
+    defaultConversationMode: Boolean = false,
+    private val accessibleReadingController: AccessibleReadingController? = null,
+    private val obstacleAlertMonitor: ObstacleAlertMonitor? = null,
+    private val emergencySettingsRepository: EmergencySettingsRepository? = null
 ) {
     @Inject
     constructor(
@@ -169,7 +182,10 @@ class AssistantSessionStateMachine(
         bluetoothControlHandler: BluetoothControlHandler,
         navigationCoordinator: NavigationCoordinator,
         sosPlatformGateway: SosPlatformGateway,
-        visualPipelineCoordinator: VisualPipelineCoordinator
+        visualPipelineCoordinator: VisualPipelineCoordinator,
+        accessibleReadingController: AccessibleReadingController,
+        obstacleAlertMonitor: ObstacleAlertMonitor,
+        emergencySettingsRepository: EmergencySettingsRepository
     ) : this(
         cacheDirProvider = { context.cacheDir },
         speechRecognitionManager = speechRecognitionManager,
@@ -182,7 +198,10 @@ class AssistantSessionStateMachine(
         navigationCoordinator = navigationCoordinator,
         sosPlatformGateway = sosPlatformGateway,
         visualPipelineCoordinator = visualPipelineCoordinator,
-        defaultConversationMode = true
+        defaultConversationMode = true,
+        accessibleReadingController = accessibleReadingController,
+        obstacleAlertMonitor = obstacleAlertMonitor,
+        emergencySettingsRepository = emergencySettingsRepository
     )
 
     companion object {
@@ -314,6 +333,7 @@ class AssistantSessionStateMachine(
     fun stopSession() {
         activeJob?.cancel()
         activeJob = null
+        accessibleReadingController?.stop()
         speechRecognitionManager.stopActiveRecognition()
         audioArbitrator.interruptAndClear()
         bluetoothControlHandler?.stopAssistiveMediaSession()
@@ -352,10 +372,16 @@ class AssistantSessionStateMachine(
     }
 
     fun announceObstacleAlertsAvailability(locale: SupportedTtsLocale = _lastDetectedLocale.value) {
-        val msg = LocalizedAssistiveMessages.obstacleDetectorNotOperational(locale)
-        _lastResponseText.value = msg
-        _statusText.value = msg
-        audioArbitrator.announce(AudioPriority.ASSISTANT_RESPONSE, msg, locale, HapticCue.ATTENTION)
+        val monitor = obstacleAlertMonitor
+        if (monitor == null) {
+            val msg = LocalizedAssistiveMessages.obstacleDetectorNotOperational(locale)
+            _lastResponseText.value = msg
+            _statusText.value = msg
+            audioArbitrator.announce(AudioPriority.ASSISTANT_RESPONSE, msg, locale, HapticCue.ATTENTION)
+            return
+        }
+        val activeNow = monitor.toggleMonitoring()
+        _statusText.value = if (activeNow) "Obstacle alerts active" else "Obstacle alerts stopped"
     }
 
     fun announceReadTextAvailability(locale: SupportedTtsLocale = _lastDetectedLocale.value) {
@@ -374,7 +400,13 @@ class AssistantSessionStateMachine(
             _lastResponseText.value = result.spokenText
             _statusText.value = result.spokenText
             _state.value = AssistantSessionState.SPEAKING
-            audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, result.spokenText, result.preferredSpeechLocale)
+            val ocr = result.ocrResult
+            val reader = accessibleReadingController
+            if (ocr != null && reader != null) {
+                reader.readDocument(ocr, result.preferredSpeechLocale)
+            } else {
+                audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, result.spokenText, result.preferredSpeechLocale)
+            }
             _state.value = AssistantSessionState.READY
         }
     }
@@ -402,6 +434,8 @@ class AssistantSessionStateMachine(
             var keepGoing = _conversationMode.value
             var isFollowUp = false
             var consecutiveUncertain = 0
+            var listeningInactivityMs = 0L
+            var awaitingNavigationDestination = false
             val initialPrefs = ttsPreferencesRepository.preferences.value
             // In Automatic Multilingual Mode, do not lock initial session greeting to a stale manual locale like Hindi.
             var sessionLocale = if (initialPrefs.autoDetectLanguage) {
@@ -413,6 +447,7 @@ class AssistantSessionStateMachine(
             do {
                 val prefs = ttsPreferencesRepository.preferences.value
                 val autoDetect = prefs.autoDetectLanguage
+                val inactivityLimitMs = prefs.sessionInactivityTimeoutSec * 1_000L
                 if (!autoDetect) {
                     sessionLocale = prefs.preferredLocale
                 }
@@ -438,10 +473,12 @@ class AssistantSessionStateMachine(
                         sessionLocale,
                         HapticCue.LISTENING_START
                     )
+                    delay(180L)
                 }
 
                 // Keep state out of LISTENING until audio capture actually starts.
                 val wavFile = File(cacheDirProvider(), "assistive_turn_pcm16.wav")
+                val listenTurnStartMs = System.currentTimeMillis()
                 val sttRes = speechRecognitionManager.recognizeSingleUtterance(
                     locale = sessionLocale,
                     outputWavFile = wavFile,
@@ -467,6 +504,24 @@ class AssistantSessionStateMachine(
                         audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, setupMsg, sessionLocale)
                         return
                     }
+                    if (err is NoSpeechTimeoutException) {
+                        val turnElapsed = (System.currentTimeMillis() - listenTurnStartMs).coerceAtLeast(1_000L)
+                        listeningInactivityMs += turnElapsed
+                        runCatching {
+                            Log.d(TAG, "Silent listen turn (${turnElapsed}ms); cumulative inactivity=${listeningInactivityMs}/${inactivityLimitMs}ms")
+                        }
+                        if (!_conversationMode.value || listeningInactivityMs >= inactivityLimitMs) {
+                            val timeoutMsg = LocalizedAssistiveMessages.sessionTimedOut(sessionLocale)
+                            _state.value = AssistantSessionState.SPEAKING
+                            _statusText.value = timeoutMsg
+                            audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, timeoutMsg, sessionLocale, HapticCue.STOPPED)
+                            _state.value = AssistantSessionState.STOPPED
+                            return
+                        }
+                        isFollowUp = true
+                        continue
+                    }
+
                     consecutiveUncertain++
                     val errText = LocalizedAssistiveMessages.speechNotUnderstood(sessionLocale)
                     _state.value = AssistantSessionState.ERROR
@@ -480,6 +535,7 @@ class AssistantSessionStateMachine(
                     continue
                 }
 
+                listeningInactivityMs = 0L
                 consecutiveUncertain = 0
                 val recognized = sttRes.getOrThrow()
                 _lastSpeechMetadata.value = recognized
@@ -502,7 +558,7 @@ class AssistantSessionStateMachine(
                 _statusText.value = LocalizedAssistiveMessages.processingDelayed(activeLocale)
 
                 val delayCueJob = scope.launch {
-                    delay(1_800L)
+                    delay(2_600L)
                     if (_state.value == AssistantSessionState.PROCESSING) {
                         audioArbitrator.announce(
                             AudioPriority.GENERAL_FEEDBACK,
@@ -513,52 +569,106 @@ class AssistantSessionStateMachine(
                 }
 
                 val fromOfflineWhisper = recognized.engineType.name.contains("WHISPER")
-                val intent = VoiceCommandRouter.route(
+                val rawIntent = VoiceCommandRouter.route(
                     transcript = recognized.transcript,
                     selectedLocale = activeLocale,
                     fromOfflineWhisper = fromOfflineWhisper,
                     enforceStrictDevanagari = fromOfflineWhisper && !autoDetect,
                     pendingEmergencyConfirmation = _pendingEmergencyConfirmation.value
                 )
+                val intent = if (awaitingNavigationDestination && rawIntent is VoiceCommandIntent.FreeformAssistantQuestion) {
+                    awaitingNavigationDestination = false
+                    VoiceCommandIntent.NavigateToDestination(recognized.transcript.trim())
+                } else {
+                    if (rawIntent !is VoiceCommandIntent.AskNavigationDestination) {
+                        awaitingNavigationDestination = false
+                    }
+                    rawIntent
+                }
 
                 var continueSession = _conversationMode.value
                 var responseSpeechLocale = activeLocale
+                var isRepeatableContent = true
                 val reply: String? = when (intent) {
                     is VoiceCommandIntent.StopListening -> {
                         delayCueJob.cancel()
+                        accessibleReadingController?.stop()
+                        isRepeatableContent = false
                         val bye = LocalizedAssistiveMessages.stopped(activeLocale)
                         _state.value = AssistantSessionState.SPEAKING
                         _statusText.value = bye
-                        _lastResponseText.value = bye
                         audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, bye, activeLocale, HapticCue.STOPPED)
                         _state.value = AssistantSessionState.STOPPED
                         return
                     }
                     is VoiceCommandIntent.StopSpeaking -> {
                         delayCueJob.cancel()
+                        accessibleReadingController?.stop()
                         audioArbitrator.interruptAndClear()
                         _state.value = AssistantSessionState.STOPPED
                         _statusText.value = LocalizedAssistiveMessages.stopped(activeLocale)
                         return
                     }
+                    is VoiceCommandIntent.PauseReading -> {
+                        delayCueJob.cancel()
+                        accessibleReadingController?.pause()
+                        isRepeatableContent = false
+                        when (activeLocale) {
+                            SupportedTtsLocale.EN_IN -> "Reading paused. Say continue reading to resume."
+                            SupportedTtsLocale.HI_IN -> "पढ़ना रोका गया। जारी रखने के लिए आगे पढ़ो कहें।"
+                            SupportedTtsLocale.MR_IN -> "वाचन थांबवले आहे. पुढे सुरू ठेवण्यासाठी पुढे वाचा म्हणा."
+                        }
+                    }
+                    is VoiceCommandIntent.ContinueReading -> {
+                        delayCueJob.cancel()
+                        isRepeatableContent = false
+                        _state.value = AssistantSessionState.SPEAKING
+                        accessibleReadingController?.continueReading(activeLocale)
+                        null
+                    }
+                    is VoiceCommandIntent.RepeatReading -> {
+                        delayCueJob.cancel()
+                        isRepeatableContent = false
+                        _state.value = AssistantSessionState.SPEAKING
+                        accessibleReadingController?.repeatDocument(activeLocale)
+                        null
+                    }
                     is VoiceCommandIntent.RepeatLastResponse -> {
                         delayCueJob.cancel()
+                        isRepeatableContent = false
                         _state.value = AssistantSessionState.SPEAKING
-                        audioArbitrator.repeatLastResponse(activeLocale)
+                        audioArbitrator.repeatLastResponseAndAwait(activeLocale)
                         null
                     }
                     is VoiceCommandIntent.EmergencyHelp -> {
                         delayCueJob.cancel()
-                        _pendingEmergencyConfirmation.value = true
-                        val prompt = LocalizedAssistiveMessages.emergencyConfirmationPrompt(activeLocale)
-                        _state.value = AssistantSessionState.SPEAKING
-                        _statusText.value = prompt
-                        _lastResponseText.value = prompt
-                        audioArbitrator.announceAndAwait(AudioPriority.EMERGENCY, prompt, activeLocale, HapticCue.URGENT_WARNING)
-                        prompt
+                        isRepeatableContent = false
+                        val hasConsent = emergencySettingsRepository?.preferences?.value?.autoEmergencyConsentGranted == true
+                        if (hasConsent) {
+                            continueSession = false
+                            val autoMsg = when (activeLocale) {
+                                SupportedTtsLocale.EN_IN -> "Opening automated emergency countdown."
+                                SupportedTtsLocale.HI_IN -> "आपातकालीन एसओएस काउंटडाउन शुरू हो रहा है।"
+                                SupportedTtsLocale.MR_IN -> "आपत्कालीन एसओएस काउंटडाऊन सुरू होत आहे."
+                            }
+                            _state.value = AssistantSessionState.SPEAKING
+                            _statusText.value = autoMsg
+                            audioArbitrator.announceAndAwait(AudioPriority.EMERGENCY, autoMsg, activeLocale, HapticCue.URGENT_WARNING)
+                            onRequestConfirmSos()
+                            null
+                        } else {
+                            _pendingEmergencyConfirmation.value = true
+                            val prompt = LocalizedAssistiveMessages.emergencyConfirmationPrompt(activeLocale)
+                            _state.value = AssistantSessionState.SPEAKING
+                            _statusText.value = prompt
+                            _lastResponseText.value = prompt
+                            audioArbitrator.announceAndAwait(AudioPriority.EMERGENCY, prompt, activeLocale, HapticCue.URGENT_WARNING)
+                            prompt
+                        }
                     }
                     is VoiceCommandIntent.ConfirmEmergency -> {
                         delayCueJob.cancel()
+                        isRepeatableContent = false
                         if (_pendingEmergencyConfirmation.value) {
                             _pendingEmergencyConfirmation.value = false
                             continueSession = false
@@ -571,6 +681,7 @@ class AssistantSessionStateMachine(
                     }
                     is VoiceCommandIntent.CancelEmergency -> {
                         delayCueJob.cancel()
+                        isRepeatableContent = false
                         _pendingEmergencyConfirmation.value = false
                         LocalizedAssistiveMessages.emergencyCancelled(activeLocale)
                     }
@@ -596,21 +707,40 @@ class AssistantSessionStateMachine(
                         }
                     }
                     is VoiceCommandIntent.EnableObstacleAlerts -> {
-                        LocalizedAssistiveMessages.obstacleDetectorNotOperational(activeLocale)
+                        val monitor = obstacleAlertMonitor
+                        if (monitor != null) {
+                            isRepeatableContent = false
+                            monitor.startMonitoring()
+                            null
+                        } else {
+                            LocalizedAssistiveMessages.obstacleDetectorNotOperational(activeLocale)
+                        }
                     }
                     is VoiceCommandIntent.DisableObstacleAlerts -> {
+                        obstacleAlertMonitor?.stopMonitoring(announce = false)
                         when (activeLocale) {
-                            SupportedTtsLocale.EN_IN -> "Obstacle alerts remain inactive because the local detector is not integrated yet."
-                            SupportedTtsLocale.HI_IN -> "बाधा चेतावनी पहले से ही निष्क्रिय है।"
-                            SupportedTtsLocale.MR_IN -> "अडथळा सूचना आधीपासूनच बंद आहे."
+                            SupportedTtsLocale.EN_IN -> "Obstacle alerts stopped."
+                            SupportedTtsLocale.HI_IN -> "बाधा चेतावनी बंद कर दी गई है।"
+                            SupportedTtsLocale.MR_IN -> "अडथळा सूचना थांबवली आहे."
                         }
                     }
                     is VoiceCommandIntent.ReadText -> {
                         val coordinator = visualPipelineCoordinator
                         if (coordinator != null) {
-                            val ocr = coordinator.readTextFromFreshFrame(activeLocale)
-                            responseSpeechLocale = ocr.preferredSpeechLocale
-                            ocr.spokenText
+                            val ocrRes = coordinator.readTextFromFreshFrame(activeLocale)
+                            responseSpeechLocale = ocrRes.preferredSpeechLocale
+                            val ocrDoc = ocrRes.ocrResult
+                            val reader = accessibleReadingController
+                            if (ocrDoc != null && reader != null) {
+                                delayCueJob.cancel()
+                                _lastResponseText.value = ocrRes.spokenText
+                                _statusText.value = ocrRes.spokenText
+                                _state.value = AssistantSessionState.SPEAKING
+                                reader.readDocument(ocrDoc, ocrRes.preferredSpeechLocale)
+                                null
+                            } else {
+                                ocrRes.spokenText
+                            }
                         } else {
                             LocalizedAssistiveMessages.readTextNotIntegrated(activeLocale)
                         }
@@ -628,21 +758,61 @@ class AssistantSessionStateMachine(
                     is VoiceCommandIntent.RecognizePerson -> {
                         LocalizedAssistiveMessages.recognizePersonNotIntegrated(activeLocale)
                     }
+                    is VoiceCommandIntent.AskNavigationDestination -> {
+                        awaitingNavigationDestination = true
+                        when (activeLocale) {
+                            SupportedTtsLocale.EN_IN -> "Where would you like walking directions to?"
+                            SupportedTtsLocale.HI_IN -> "आप कहाँ जाना चाहते हैं?"
+                            SupportedTtsLocale.MR_IN -> "तुम्हाला कोठे जायचे आहे?"
+                        }
+                    }
                     is VoiceCommandIntent.NavigateHome -> {
-                        val outcome = navigationCoordinator?.launchWalkingNavigationToHome(isOnline)
-                            ?: NavigationLaunchOutcome.MapsUnavailable
+                        isRepeatableContent = false
+                        delayCueJob.cancel()
+                        val outcome = if (!isOnline) {
+                            NavigationLaunchOutcome.OfflineRequired
+                        } else {
+                            val preAnnounce = when (activeLocale) {
+                                SupportedTtsLocale.EN_IN -> "Starting walking directions to Home in Google Maps."
+                                SupportedTtsLocale.HI_IN -> "घर के लिए गूगल मैप्स पैदल नेविगेशन शुरू हो रहा है।"
+                                SupportedTtsLocale.MR_IN -> "घराकडे गूगल मॅप्स पायी नेव्हिगेशन सुरू होत आहे."
+                            }
+                            _state.value = AssistantSessionState.SPEAKING
+                            _statusText.value = preAnnounce
+                            audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, preAnnounce, activeLocale)
+                            navigationCoordinator?.launchWalkingNavigationToHome(isOnline)
+                                ?: NavigationLaunchOutcome.MapsUnavailable
+                        }
                         if (outcome is NavigationLaunchOutcome.Launched) {
                             continueSession = false
+                            null
+                        } else {
+                            formatNavigationOutcome(outcome, "Home", activeLocale)
                         }
-                        formatNavigationOutcome(outcome, "Home", activeLocale)
                     }
                     is VoiceCommandIntent.NavigateToDestination -> {
-                        val outcome = navigationCoordinator?.launchWalkingNavigation(intent.destinationQuery, isOnline)
-                            ?: NavigationLaunchOutcome.MapsUnavailable
+                        isRepeatableContent = false
+                        delayCueJob.cancel()
+                        val outcome = if (!isOnline) {
+                            NavigationLaunchOutcome.OfflineRequired
+                        } else {
+                            val preAnnounce = when (activeLocale) {
+                                SupportedTtsLocale.EN_IN -> "Starting walking directions to ${intent.destinationQuery} in Google Maps."
+                                SupportedTtsLocale.HI_IN -> "${intent.destinationQuery} के लिए गूगल मैप्स पैदल नेविगेशन शुरू हो रहा है।"
+                                SupportedTtsLocale.MR_IN -> "${intent.destinationQuery} साठी गूगल मॅप्स पायी नेव्हिगेशन सुरू होत आहे."
+                            }
+                            _state.value = AssistantSessionState.SPEAKING
+                            _statusText.value = preAnnounce
+                            audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, preAnnounce, activeLocale)
+                            navigationCoordinator?.launchWalkingNavigation(intent.destinationQuery, isOnline)
+                                ?: NavigationLaunchOutcome.MapsUnavailable
+                        }
                         if (outcome is NavigationLaunchOutcome.Launched) {
                             continueSession = false
+                            null
+                        } else {
+                            formatNavigationOutcome(outcome, intent.destinationQuery, activeLocale)
                         }
-                        formatNavigationOutcome(outcome, intent.destinationQuery, activeLocale)
                     }
                     is VoiceCommandIntent.CurrentLocation -> {
                         val loc = sosPlatformGateway?.getLastKnownLocation()
@@ -702,9 +872,14 @@ class AssistantSessionStateMachine(
                     is VoiceCommandIntent.ActivateAssistant -> LocalizedAssistiveMessages.assistantReady(activeLocale)
                     is VoiceCommandIntent.UncertainOrBlocked -> LocalizedAssistiveMessages.speechNotUnderstood(activeLocale)
                     is VoiceCommandIntent.FreeformAssistantQuestion -> {
-                        val visualRes = handleVisualQuestionWithLocale(intent.question, activeLocale, isOnline)
-                        responseSpeechLocale = visualRes.second
-                        visualRes.first
+                        val localQuick = handleGeneralNonVisualQuestion(intent.question, activeLocale)
+                        if (localQuick != null) {
+                            localQuick
+                        } else {
+                            val visualRes = handleVisualQuestionWithLocale(intent.question, activeLocale, isOnline)
+                            responseSpeechLocale = visualRes.second
+                            visualRes.first
+                        }
                     }
                 }
 
@@ -713,8 +888,12 @@ class AssistantSessionStateMachine(
                 if (!reply.isNullOrBlank() && intent !is VoiceCommandIntent.EmergencyHelp) {
                     _lastResponseText.value = reply
                     _statusText.value = reply
+                    if (isRepeatableContent) {
+                        audioArbitrator.setRepeatableResponse(reply, responseSpeechLocale)
+                    }
                     _state.value = AssistantSessionState.SPEAKING
                     audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, reply, responseSpeechLocale)
+                    delay(200L)
                 }
 
                 keepGoing = continueSession && _conversationMode.value
@@ -731,7 +910,45 @@ class AssistantSessionStateMachine(
             _statusText.value = msg
             audioArbitrator.announce(AudioPriority.ASSISTANT_RESPONSE, msg, locale)
         } finally {
+            speechRecognitionManager.stopActiveRecognition()
             bluetoothControlHandler?.stopAssistiveMediaSession()
+        }
+    }
+
+    private fun handleGeneralNonVisualQuestion(question: String, locale: SupportedTtsLocale): String? {
+        val q = question.lowercase()
+        val hasVisualIntent = listOf(
+            "see", "front", "look", "around", "describe", "camera", "object", "color", "colour",
+            "read", "text", "board", "sign", "label", "person", "who is", "wearing", "photo",
+            "सामने", "क्या है", "देखो", "रंग", "पढ़", "समोर", "काय आहे", "बघ", "वाच"
+        ).any { q.contains(it) }
+        if (hasVisualIntent) return null
+
+        return when {
+            q.contains("time") || q.contains("कितने बजे") || q.contains("किती वाजले") -> {
+                val timeStr = java.text.SimpleDateFormat("h:mm a", Locale.getDefault()).format(java.util.Date())
+                when (locale) {
+                    SupportedTtsLocale.EN_IN -> "The current time is $timeStr."
+                    SupportedTtsLocale.HI_IN -> "अभी समय $timeStr है।"
+                    SupportedTtsLocale.MR_IN -> "सध्याची वेळ $timeStr आहे."
+                }
+            }
+            q.contains("date") || q.contains("today") || q.contains("तारीख") -> {
+                val dateStr = java.text.SimpleDateFormat("EEEE, d MMMM yyyy", Locale.getDefault()).format(java.util.Date())
+                when (locale) {
+                    SupportedTtsLocale.EN_IN -> "Today is $dateStr."
+                    SupportedTtsLocale.HI_IN -> "आज $dateStr है।"
+                    SupportedTtsLocale.MR_IN -> "आज $dateStr आहे."
+                }
+            }
+            q.contains("who are you") || q.contains("your name") || q.contains("तुम कौन हो") || q.contains("तू कोण") -> {
+                when (locale) {
+                    SupportedTtsLocale.EN_IN -> "I am NeuroEdge, your offline-first assistive companion. I can detect objects, read text, navigate, and send emergency alerts."
+                    SupportedTtsLocale.HI_IN -> "मैं न्यूरोएज हूँ, आपका सहायक साथी। मैं वस्तुएं पहचान सकता हूँ, टेक्स्ट पढ़ सकता हूँ, नेविगेट कर सकता हूँ और आपातकालीन मदद भेज सकता हूँ।"
+                    SupportedTtsLocale.MR_IN -> "मी न्यूरोएज आहे, तुमचा मदतनीस साथी. मी वस्तू ओळखू शकतो, मजकूर वाचू शकतो, नेव्हिगेट करू शकतो आणि आपत्कालीन मदत पाठवू शकतो."
+                }
+            }
+            else -> null
         }
     }
 

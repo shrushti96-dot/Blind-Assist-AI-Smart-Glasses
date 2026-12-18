@@ -52,5 +52,7 @@ interface AudioArbitrator {
     ): Boolean
 
     fun repeatLastResponse(locale: SupportedTtsLocale): Boolean
+    suspend fun repeatLastResponseAndAwait(locale: SupportedTtsLocale): Boolean = repeatLastResponse(locale)
+    fun setRepeatableResponse(text: String?, locale: SupportedTtsLocale) {}
     fun interruptAndClear()
 }
