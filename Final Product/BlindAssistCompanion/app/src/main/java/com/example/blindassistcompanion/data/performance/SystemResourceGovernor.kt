@@ -2,6 +2,9 @@ package com.example.blindassistcompanion.data.performance
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Debug
 import android.os.PowerManager
@@ -29,7 +32,15 @@ data class Stage3RuntimeMetrics(
     val isLowMemory: Boolean = false,
     val processPssKb: Long? = null,
     val processRssKb: Long? = null,
+    val peakProcessPssKb: Long? = null,
+    val peakProcessRssKb: Long? = null,
     val thermalStatusLabel: String = "Unknown",
+    val peakThermalStatusLabel: String = "Unknown",
+    val batteryPercent: Int? = null,
+    val batteryTempC: Float? = null,
+    val batteryCurrentMa: Int? = null,
+    val isBatteryCharging: Boolean = false,
+    val batteryDrainSinceLaunchPct: Int? = null,
     val activeEngineNote: String = "Idle"
 )
 
@@ -46,6 +57,11 @@ class SystemResourceGovernor @Inject constructor(
         const val MIN_AVAIL_RAM_FOR_GEMMA_MB = 1_600L
     }
 
+    private var peakPssKb: Long? = null
+    private var peakRssKb: Long? = null
+    private var peakThermalOrdinal: Int = -1
+    private var initialBatteryPct: Int? = null
+
     private val _metrics = MutableStateFlow(sampleSystemSnapshot())
     val metrics: StateFlow<Stage3RuntimeMetrics> = _metrics.asStateFlow()
 
@@ -57,21 +73,43 @@ class SystemResourceGovernor @Inject constructor(
         val totalMb = mi.totalMem / (1024L * 1024L)
 
         val memSnap = AndroidProcessMemorySampler.sample()
-        val thermalLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        memSnap.pssKb?.let { p -> peakPssKb = maxOf(peakPssKb ?: p, p) }
+        memSnap.rssKb?.let { r -> peakRssKb = maxOf(peakRssKb ?: r, r) }
+
+        val thermalOrdinal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            when (pm?.currentThermalStatus) {
-                PowerManager.THERMAL_STATUS_NONE -> "Nominal"
-                PowerManager.THERMAL_STATUS_LIGHT -> "Light"
-                PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
-                PowerManager.THERMAL_STATUS_SEVERE -> "Severe"
-                PowerManager.THERMAL_STATUS_CRITICAL -> "Critical"
-                PowerManager.THERMAL_STATUS_EMERGENCY,
-                PowerManager.THERMAL_STATUS_SHUTDOWN -> "Emergency"
-                else -> "Unknown"
-            }
+            pm?.currentThermalStatus ?: -1
         } else {
-            "Unavailable"
+            -1
         }
+        if (thermalOrdinal > peakThermalOrdinal) {
+            peakThermalOrdinal = thermalOrdinal
+        }
+
+        val thermalLabel = formatThermalOrdinal(thermalOrdinal)
+        val peakThermalLabel = formatThermalOrdinal(peakThermalOrdinal)
+
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val batteryIntent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val capFromBm = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            ?.takeIf { it in 0..100 }
+        val levelExtra = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scaleExtra = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val pct = capFromBm ?: if (levelExtra >= 0 && scaleExtra > 0) ((levelExtra * 100f) / scaleExtra).toInt() else null
+        if (pct != null && initialBatteryPct == null) {
+            initialBatteryPct = pct
+        }
+        val drainPct = if (pct != null && initialBatteryPct != null) {
+            maxOf(0, initialBatteryPct!! - pct)
+        } else null
+        val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        val tempC = if (tempTenths != Int.MIN_VALUE && tempTenths > -500) tempTenths / 10f else null
+        val plugged = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val currentUa = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+            ?.takeIf { it != Int.MIN_VALUE && it != 0 }
+        val currentMa = currentUa?.let { it / 1000 }
 
         val current = _metrics?.value ?: Stage3RuntimeMetrics()
         val updated = current.copy(
@@ -80,11 +118,30 @@ class SystemResourceGovernor @Inject constructor(
             isLowMemory = mi.lowMemory,
             processPssKb = memSnap.pssKb,
             processRssKb = memSnap.rssKb,
+            peakProcessPssKb = peakPssKb ?: memSnap.pssKb,
+            peakProcessRssKb = peakRssKb ?: memSnap.rssKb,
             thermalStatusLabel = thermalLabel,
+            peakThermalStatusLabel = peakThermalLabel,
+            batteryPercent = pct,
+            batteryTempC = tempC,
+            batteryCurrentMa = currentMa,
+            isBatteryCharging = plugged != 0,
+            batteryDrainSinceLaunchPct = drainPct,
             activeEngineNote = note ?: current.activeEngineNote
         )
         _metrics?.value = updated
         return updated
+    }
+
+    private fun formatThermalOrdinal(ordinal: Int): String = when (ordinal) {
+        PowerManager.THERMAL_STATUS_NONE -> "Nominal"
+        PowerManager.THERMAL_STATUS_LIGHT -> "Light"
+        PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
+        PowerManager.THERMAL_STATUS_SEVERE -> "Severe"
+        PowerManager.THERMAL_STATUS_CRITICAL -> "Critical"
+        PowerManager.THERMAL_STATUS_EMERGENCY,
+        PowerManager.THERMAL_STATUS_SHUTDOWN -> "Emergency"
+        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Unknown" else "Unavailable"
     }
 
     fun canLoadHeavyVisualModel(): Pair<Boolean, String?> {

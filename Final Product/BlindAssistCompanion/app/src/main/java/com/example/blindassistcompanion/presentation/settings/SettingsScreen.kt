@@ -60,6 +60,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.blindassistcompanion.domain.assistant.AssistantSessionStateMachine
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
+import com.example.blindassistcompanion.domain.cloud.CloudOperatingMode
+import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
 import com.example.blindassistcompanion.domain.navigation.SavedPlacesRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
@@ -83,7 +85,8 @@ class AssistiveAudioSettingsViewModel @Inject constructor(
     private val bluetoothControlHandler: BluetoothControlHandler,
     private val assistantSessionStateMachine: AssistantSessionStateMachine,
     private val savedPlacesRepository: SavedPlacesRepository,
-    private val offlineVisualAiEngine: OfflineVisualAiEngine
+    private val offlineVisualAiEngine: OfflineVisualAiEngine,
+    private val cloudUsageRepository: CloudUsageRepository
 ) : ViewModel() {
     val isBluetoothConnected = audioArbitrator.isBluetoothAudioConnected
     val bluetoothDeviceName = audioArbitrator.bluetoothDeviceName
@@ -91,6 +94,8 @@ class AssistiveAudioSettingsViewModel @Inject constructor(
     val conversationMode = assistantSessionStateMachine.conversationMode
     val savedPlaces = savedPlacesRepository.savedPlaces
     val gemmaModelInfo = offlineVisualAiEngine.modelInfo
+    val cloudLimits = cloudUsageRepository.limits
+    val cloudLedger = cloudUsageRepository.ledger
     val buttonNote = bluetoothControlHandler.buttonCapabilityNote
 
     fun importGemmaModel(uri: Uri) {
@@ -122,6 +127,44 @@ class AssistiveAudioSettingsViewModel @Inject constructor(
     fun refreshAudioDevices() {
         bluetoothControlHandler.refreshConnectedAudioDevices()
     }
+
+    fun setLocalOnlyFreeMode(enabled: Boolean) {
+        cloudUsageRepository.updateLimits {
+            it.copy(
+                operatingMode = if (enabled) {
+                    CloudOperatingMode.LOCAL_ONLY_FREE
+                } else {
+                    CloudOperatingMode.LOCAL_FIRST_HYBRID
+                }
+            )
+        }
+    }
+
+    fun setAllowCloudGeminiFallback(enabled: Boolean) {
+        cloudUsageRepository.updateLimits { it.copy(allowCloudGeminiFallback = enabled) }
+    }
+
+    fun setDailySarvamLimitSeconds(seconds: Int) {
+        cloudUsageRepository.updateLimits {
+            it.copy(
+                dailySarvamAudioSecondsLimit = seconds,
+                monthlySarvamAudioSecondsLimit = maxOf(it.monthlySarvamAudioSecondsLimit, seconds * 10)
+            )
+        }
+    }
+
+    fun setDailyGeminiLimit(calls: Int) {
+        cloudUsageRepository.updateLimits {
+            it.copy(
+                dailyGeminiCallsLimit = calls,
+                monthlyGeminiCallsLimit = maxOf(it.monthlyGeminiCallsLimit, calls * 10)
+            )
+        }
+    }
+
+    fun resetCloudUsageCounters() {
+        cloudUsageRepository.resetUsageAndCooldowns()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -141,6 +184,8 @@ fun SettingsScreen(
     val conversationMode by audioSettingsViewModel.conversationMode.collectAsState()
     val savedPlaces by audioSettingsViewModel.savedPlaces.collectAsState()
     val gemmaModelInfo by audioSettingsViewModel.gemmaModelInfo.collectAsState()
+    val cloudLimits by audioSettingsViewModel.cloudLimits.collectAsState()
+    val cloudLedger by audioSettingsViewModel.cloudLedger.collectAsState()
 
     val gemmaPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -634,6 +679,164 @@ fun SettingsScreen(
                         },
                         color = Color.White
                     )
+                }
+            }
+
+            SettingsCard(title = "Cost & Cloud Usage Limits") {
+                val isLocalOnlyFree = cloudLimits.operatingMode == CloudOperatingMode.LOCAL_ONLY_FREE
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable(role = Role.Switch) {
+                            audioSettingsViewModel.setLocalOnlyFreeMode(!isLocalOnlyFree)
+                        }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "100 percent free local only mode without paid cloud APIs"
+                            stateDescription = if (isLocalOnlyFree) "Enabled" else "Local-first hybrid"
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "100% Free Local-Only Mode",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Blocks all paid cloud calls; OCR, object detection, TTS and SOS stay free.",
+                            color = Color(0xFFB5BAC9),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = isLocalOnlyFree,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SettingsTextOnAccent,
+                            checkedTrackColor = SettingsAccentTeal,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFF2B2E42)
+                        )
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable(enabled = !isLocalOnlyFree, role = Role.Switch) {
+                            audioSettingsViewModel.setAllowCloudGeminiFallback(!cloudLimits.allowCloudGeminiFallback)
+                        }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Allow optional Gemini cloud fallback when local Gemma is unavailable"
+                            stateDescription = if (!isLocalOnlyFree && cloudLimits.allowCloudGeminiFallback) "Enabled" else "Disabled"
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Optional Gemini Cloud Fallback",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Only used for complex questions if offline Gemma is unavailable.",
+                            color = Color(0xFFB5BAC9),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = !isLocalOnlyFree && cloudLimits.allowCloudGeminiFallback,
+                        onCheckedChange = null,
+                        enabled = !isLocalOnlyFree,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SettingsTextOnAccent,
+                            checkedTrackColor = SettingsAccentTeal,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFF2B2E42)
+                        )
+                    )
+                }
+
+                Text(
+                    text = "Daily Cloud Speech Cap: ${cloudLimits.dailySarvamAudioSecondsLimit}s (${cloudLimits.monthlySarvamAudioSecondsLimit}s/mo)",
+                    color = Color(0xFFD5D9E4),
+                    fontSize = 12.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(60, 180, 300, 600).forEach { capSec ->
+                        val selected = cloudLimits.dailySarvamAudioSecondsLimit == capSec
+                        OutlinedButton(
+                            onClick = { audioSettingsViewModel.setDailySarvamLimitSeconds(capSec) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Set daily speech cloud limit to $capSec seconds" }
+                        ) {
+                            Text(
+                                text = "${capSec}s",
+                                color = if (selected) SettingsAccentTeal else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Daily Gemini Vision Cap: ${cloudLimits.dailyGeminiCallsLimit} calls (${cloudLimits.monthlyGeminiCallsLimit}/mo)",
+                    color = Color(0xFFD5D9E4),
+                    fontSize = 12.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0, 15, 30, 50).forEach { capCalls ->
+                        val selected = cloudLimits.dailyGeminiCallsLimit == capCalls
+                        OutlinedButton(
+                            onClick = { audioSettingsViewModel.setDailyGeminiLimit(capCalls) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .semantics { contentDescription = "Set daily Gemini call limit to $capCalls" }
+                        ) {
+                            Text(
+                                text = "$capCalls",
+                                color = if (selected) SettingsAccentTeal else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Usage Today: ${cloudLedger.dailySarvamSecondsUsed}s Sarvam audio · ${cloudLedger.dailyGeminiCalls} Gemini calls\n" +
+                        "Usage Month: ${cloudLedger.monthlySarvamSecondsUsed}s Sarvam audio · ${cloudLedger.monthlyGeminiCalls} Gemini calls\n" +
+                        "VAD Silence Saved: ${cloudLedger.blockedVadSilenceCount} · Dedup/Quota Blocked: ${cloudLedger.blockedDuplicateCount}/${cloudLedger.blockedQuotaCount}",
+                    color = Color(0xFFB5BAC9),
+                    fontSize = 12.sp
+                )
+                cloudLedger.lastBlockedReason?.let { reason ->
+                    Text(text = "Last Governance Note: $reason", color = Color(0xFFFFCC80), fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = { audioSettingsViewModel.resetCloudUsageCounters() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Reset cloud usage counters and provider cooldowns" }
+                ) {
+                    Text("Reset Cloud Counters & Cooldowns", color = Color.White)
                 }
             }
 

@@ -3,11 +3,16 @@ package com.example.blindassistcompanion.data.speech
 import android.util.Log
 import com.example.blindassistcompanion.BuildConfig
 import com.example.blindassistcompanion.data.sarvam.SarvamApiService
+import com.example.blindassistcompanion.domain.cloud.CloudGateDecision
+import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
+import com.example.blindassistcompanion.domain.cloud.CloudOperatingMode
+import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
 import com.example.blindassistcompanion.domain.repository.WhisperModelManager
 import com.example.blindassistcompanion.domain.speech.ActiveMicOwner
 import com.example.blindassistcompanion.domain.speech.HybridSpeechResult
 import com.example.blindassistcompanion.domain.speech.LanguageDetectionResolver
+import com.example.blindassistcompanion.domain.speech.LocalVoiceActivityDetector
 import com.example.blindassistcompanion.domain.speech.OfflineSetupRequiredException
 import com.example.blindassistcompanion.domain.speech.PcmRecorderState
 import com.example.blindassistcompanion.domain.speech.SpeechEngineRouter
@@ -37,6 +42,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import retrofit2.HttpException
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,7 +56,8 @@ class DefaultSpeechRecognitionManager(
     private val networkChecker: NetworkConnectivityChecker,
     private val nativeEnglishRecognizer: NativeEnglishRecognizer?,
     private val sarvamApiKeyProvider: () -> String,
-    private val sarvamProxyConfiguredProvider: () -> Boolean = { false }
+    private val sarvamProxyConfiguredProvider: () -> Boolean = { false },
+    private val cloudUsageRepository: CloudUsageRepository? = null
 ) : SpeechRecognitionManager {
 
     @Inject
@@ -60,7 +67,8 @@ class DefaultSpeechRecognitionManager(
         localPcmRecorder: LocalPcmRecorder,
         sarvamApi: SarvamApiService,
         networkChecker: NetworkConnectivityChecker,
-        nativeEnglishRecognizer: NativeEnglishRecognizer
+        nativeEnglishRecognizer: NativeEnglishRecognizer,
+        cloudUsageRepository: CloudUsageRepository
     ) : this(
         whisperEngine = whisperEngine,
         whisperModelManager = whisperModelManager,
@@ -71,7 +79,8 @@ class DefaultSpeechRecognitionManager(
         sarvamApiKeyProvider = { BuildConfig.SARVAM_API_KEY },
         sarvamProxyConfiguredProvider = {
             BuildConfig.SARVAM_PROXY_URL.isNotBlank() && BuildConfig.SARVAM_PROXY_TOKEN.isNotBlank()
-        }
+        },
+        cloudUsageRepository = cloudUsageRepository
     )
 
     // Lightweight constructor preserving Stage 2F unit tests
@@ -148,8 +157,10 @@ class DefaultSpeechRecognitionManager(
 
     override fun isSpeechProviderReady(locale: SupportedTtsLocale, autoDetectLanguage: Boolean): Boolean {
         val isOnline = refreshConnectivity()
+        val operatingMode = cloudUsageRepository?.limits?.value?.operatingMode ?: CloudOperatingMode.LOCAL_FIRST_HYBRID
         val hasSarvamConfigured = (sarvamApiKeyProvider().isNotBlank() || sarvamProxyConfiguredProvider()) && sarvamApi != null
         val canTryOnlineSarvam = isOnline &&
+            operatingMode != CloudOperatingMode.LOCAL_ONLY_FREE &&
             hasSarvamConfigured &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
         val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
@@ -170,8 +181,11 @@ class DefaultSpeechRecognitionManager(
             ?: return@withContext Result.failure(IllegalStateException("Local PCM recorder is unavailable."))
 
         val isOnline = refreshConnectivity()
+        val cloudLimits = cloudUsageRepository?.limits?.value
+        val operatingMode = cloudLimits?.operatingMode ?: CloudOperatingMode.LOCAL_FIRST_HYBRID
         val hasSarvamConfigured = (sarvamApiKeyProvider().isNotBlank() || sarvamProxyConfiguredProvider()) && sarvamApi != null
         val canTryOnlineSarvam = isOnline &&
+            operatingMode != CloudOperatingMode.LOCAL_ONLY_FREE &&
             hasSarvamConfigured &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
 
@@ -179,8 +193,7 @@ class DefaultSpeechRecognitionManager(
             whisperEngine.loadedVariant.value != null
         val nativeEnAvailable = nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
-        // In Automatic Multilingual Mode, do NOT force English-only native STT ahead of Whisper;
-        // retain it as manual EN_IN fast-path or fallback when Whisper is unavailable.
+        // Local-first policy: in explicit English mode, always prefer zero-cost Android On-Device EN STT even when online.
         val shouldTryNativeEnFirst = !autoDetectLanguage && locale == SupportedTtsLocale.EN_IN && nativeEnAvailable
 
         runCatching {
@@ -198,7 +211,7 @@ class DefaultSpeechRecognitionManager(
             )
         }
 
-        if (!canTryOnlineSarvam && shouldTryNativeEnFirst) {
+        if (shouldTryNativeEnFirst) {
             val nativeLock = acquireMicForNativeStt()
             if (nativeLock.isFailure) {
                 return@withContext Result.failure(
@@ -226,9 +239,9 @@ class DefaultSpeechRecognitionManager(
                 )
             }
             runCatching {
-                Log.w(TAG, "Android offline EN STT failed; falling back to Whisper: ${nativeResult.exceptionOrNull()?.message}")
+                Log.w(TAG, "Android offline EN STT failed; falling back to Whisper/Hybrid: ${nativeResult.exceptionOrNull()?.message}")
             }
-            if (!hasWhisperModel) {
+            if (!hasWhisperModel && !canTryOnlineSarvam) {
                 return@withContext Result.failure(
                     OfflineSetupRequiredException(
                         "Android English STT failed and offline Whisper model is not downloaded yet."
@@ -259,42 +272,83 @@ class DefaultSpeechRecognitionManager(
         }
         val recording = recordingRes.getOrThrow()
         if (recording.sampleCount <= 0 || recording.durationMs < 250L) {
+            cloudUsageRepository?.recordVadSilenceBlocked()
             return@withContext Result.failure(IllegalStateException("No speech detected. Please speak clearly."))
         }
 
-        // Step 1 (if online + Sarvam/Proxy configured): try Sarvam STT first
+        // Local Voice Activity Detection + silence trimming BEFORE any paid cloud upload
+        val trimmedWavFile = File(outputWavFile.parentFile ?: outputWavFile.absoluteFile.parentFile, "vad_${outputWavFile.name}")
+        val maxUploadMs = (cloudLimits?.maxSingleAudioUploadSeconds ?: 12) * 1000L
+        val vadAnalysis = LocalVoiceActivityDetector.analyzeAndTrimWav(
+            sourceWavFile = outputWavFile,
+            trimmedOutputFile = trimmedWavFile,
+            maxTrimmedDurationMs = maxUploadMs
+        ).getOrNull()
+
+        if (vadAnalysis != null && !vadAnalysis.hasSpeech) {
+            trimmedWavFile.delete()
+            cloudUsageRepository?.recordVadSilenceBlocked()
+            runCatching { Log.d(TAG, "VAD blocked silent/noisy recording: ${vadAnalysis.reason}") }
+            return@withContext Result.failure(IllegalStateException("No speech detected. Please speak clearly."))
+        }
+
+        val cloudAudioFile = vadAnalysis?.trimmedWavFile?.takeIf { it.exists() } ?: outputWavFile
+        val billableAudioMs = vadAnalysis?.trimmedDurationMs?.takeIf { it > 0L } ?: recording.durationMs
+
+        // Step 1 (if online + Sarvam/Proxy configured + budget & dedup allow): try Sarvam STT once (no auto-retry)
         if (canTryOnlineSarvam) {
-            val sarvamStart = System.currentTimeMillis()
-            val sarvamRes = trySarvamTranscribeDetailed(outputWavFile, locale, autoDetectLanguage)
-            if (sarvamRes.isSuccess) {
-                val stt = sarvamRes.getOrThrow()
-                val latency = (System.currentTimeMillis() - sarvamStart).coerceAtLeast(1L)
-                val (resolvedLocale, detectedCode) = if (autoDetectLanguage) {
-                    LanguageDetectionResolver.resolveUtteranceLocale(
-                        transcript = stt.transcript,
-                        providerDetectedLanguage = stt.languageCode,
-                        previousLocale = locale,
-                        providerConfidence = stt.languageProbability
+            val payloadHash = runCatching {
+                CloudGovernancePolicy.fingerprintBytes(cloudAudioFile.readBytes(), locale.tag)
+            }.getOrDefault("")
+            val gateDecision = cloudUsageRepository?.tryBeginSarvamStt(billableAudioMs, payloadHash)
+                ?: CloudGateDecision.Allowed
+
+            if (gateDecision is CloudGateDecision.Allowed) {
+                val sarvamStart = System.currentTimeMillis()
+                val sarvamRes = trySarvamTranscribeDetailed(cloudAudioFile, locale, autoDetectLanguage)
+                trimmedWavFile.delete()
+                if (sarvamRes.isSuccess) {
+                    cloudUsageRepository?.recordSarvamSuccess(billableAudioMs)
+                    val stt = sarvamRes.getOrThrow()
+                    val latency = (System.currentTimeMillis() - sarvamStart).coerceAtLeast(1L)
+                    val (resolvedLocale, detectedCode) = if (autoDetectLanguage) {
+                        LanguageDetectionResolver.resolveUtteranceLocale(
+                            transcript = stt.transcript,
+                            providerDetectedLanguage = stt.languageCode,
+                            previousLocale = locale,
+                            providerConfidence = stt.languageProbability
+                        )
+                    } else {
+                        locale to (stt.languageCode ?: locale.tag)
+                    }
+                    return@withContext Result.success(
+                        HybridSpeechResult(
+                            transcript = stt.transcript,
+                            localeTag = resolvedLocale.tag,
+                            engineType = SpeechEngineType.SARVAM_ONLINE,
+                            providerLabel = "Sarvam Online (saaras:v4)",
+                            isOnline = true,
+                            detectedLanguageCode = detectedCode,
+                            detectionConfidence = stt.languageProbability,
+                            recognitionLatencyMs = latency
+                        )
                     )
                 } else {
-                    locale to (stt.languageCode ?: locale.tag)
+                    val err = sarvamRes.exceptionOrNull()
+                    val httpCode = (err as? HttpException)?.code()
+                    cloudUsageRepository?.recordSarvamFailure(httpCode, err?.message)
+                    runCatching {
+                        Log.w(TAG, "Sarvam online STT failed (code=$httpCode); falling back locally.")
+                    }
                 }
-                return@withContext Result.success(
-                    HybridSpeechResult(
-                        transcript = stt.transcript,
-                        localeTag = resolvedLocale.tag,
-                        engineType = SpeechEngineType.SARVAM_ONLINE,
-                        providerLabel = "Sarvam Online (saaras:v4)",
-                        isOnline = true,
-                        detectedLanguageCode = detectedCode,
-                        detectionConfidence = stt.languageProbability,
-                        recognitionLatencyMs = latency
-                    )
-                )
+            } else if (gateDecision is CloudGateDecision.Denied) {
+                trimmedWavFile.delete()
+                runCatching {
+                    Log.i(TAG, "Sarvam skipped by local-first governance: ${gateDecision.reason}")
+                }
             }
-            runCatching {
-                Log.w(TAG, "Sarvam online STT failed; falling back to offline Whisper.")
-            }
+        } else {
+            trimmedWavFile.delete()
         }
 
         // Step 2: Offline Whisper / fallback if Whisper unavailable

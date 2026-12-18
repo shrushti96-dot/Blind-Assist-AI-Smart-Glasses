@@ -1,6 +1,9 @@
 package com.example.blindassistcompanion.domain.scene
 
 import android.content.Context
+import com.example.blindassistcompanion.domain.cloud.CloudGateDecision
+import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
+import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
@@ -25,7 +28,8 @@ class AiAssistantUseCase(
     private val ttsRepository: TtsRepository,
     private val ttsPreferencesRepository: TtsPreferencesRepository,
     private val speechRecognitionManager: SpeechRecognitionManager,
-    private val whisperModelManager: WhisperModelManager
+    private val whisperModelManager: WhisperModelManager,
+    private val cloudUsageRepository: CloudUsageRepository? = null
 ) {
     @Inject
     constructor(
@@ -35,7 +39,8 @@ class AiAssistantUseCase(
         ttsRepository: TtsRepository,
         ttsPreferencesRepository: TtsPreferencesRepository,
         speechRecognitionManager: SpeechRecognitionManager,
-        whisperModelManager: WhisperModelManager
+        whisperModelManager: WhisperModelManager,
+        cloudUsageRepository: CloudUsageRepository
     ) : this(
         cacheDirProvider = { context.cacheDir },
         cameraRepository = cameraRepository,
@@ -43,7 +48,8 @@ class AiAssistantUseCase(
         ttsRepository = ttsRepository,
         ttsPreferencesRepository = ttsPreferencesRepository,
         speechRecognitionManager = speechRecognitionManager,
-        whisperModelManager = whisperModelManager
+        whisperModelManager = whisperModelManager,
+        cloudUsageRepository = cloudUsageRepository
     )
 
     operator fun invoke(): Flow<SceneDescriptionState> = flow {
@@ -90,31 +96,42 @@ class AiAssistantUseCase(
 
             val onlineForVisualAi = speechRecognitionManager.refreshConnectivity()
             val responseText: String = if (onlineForVisualAi && generativeAiRepository.isConfigured) {
-                val languageName = when (locale) {
-                    SupportedTtsLocale.HI_IN -> "Hindi"
-                    SupportedTtsLocale.MR_IN -> "Marathi"
-                    SupportedTtsLocale.EN_IN -> "English"
-                }
-                val promptForGemini = """
-                    You are an assistive AI for a visually impaired person. Answer the user's question concisely using the attached camera image if provided.
+                val fingerprint = CloudGovernancePolicy.fingerprintBytes(imageBytes, transcriptText)
+                val gate = cloudUsageRepository?.tryBeginGeminiVision(fingerprint) ?: CloudGateDecision.Allowed
+                if (gate is CloudGateDecision.Denied) {
+                    localizedOfflineVisualLimitation(locale, transcriptText, cameraConnected)
+                } else {
+                    val languageName = when (locale) {
+                        SupportedTtsLocale.HI_IN -> "Hindi"
+                        SupportedTtsLocale.MR_IN -> "Marathi"
+                        SupportedTtsLocale.EN_IN -> "English"
+                    }
+                    val promptForGemini = """
+                        You are an assistive AI for a visually impaired person. Answer the user's question concisely using the attached camera image if provided.
 
-                    The user asked: "$transcriptText"
-                    The user's language is: $languageName
+                        The user asked: "$transcriptText"
+                        The user's language is: $languageName
 
-                    CRITICAL RULES:
-                    1. You MUST formulate your entire response in $languageName. Do not use any other language.
-                    2. Keep it EXTREMELY short (maximum 2 sentences).
-                    3. Prioritize obstacles, people, vehicles, doors, stairs, crossings, and entrances.
-                    4. If no camera image is available, answer honestly without inventing visual observations.
-                """.trimIndent()
+                        CRITICAL RULES:
+                        1. You MUST formulate your entire response in $languageName. Do not use any other language.
+                        2. Keep it EXTREMELY short (maximum 2 sentences).
+                        3. Prioritize obstacles, people, vehicles, doors, stairs, crossings, and entrances.
+                        4. If no camera image is available, answer honestly without inventing visual observations.
+                    """.trimIndent()
 
-                val aiRes = generativeAiRepository.askAssistant(imageBytes, promptForGemini)
-                aiRes.getOrElse { err ->
-                    val errMsg = err.localizedMessage ?: ""
-                    if (errMsg.contains("quota", ignoreCase = true) || errMsg.contains("429")) {
-                        "Cloud AI quota reached. Heard (${recognized.providerLabel}): \"$transcriptText\"."
+                    val aiRes = generativeAiRepository.askAssistant(imageBytes, promptForGemini)
+                    if (aiRes.isSuccess) {
+                        cloudUsageRepository?.recordGeminiSuccess()
+                        aiRes.getOrThrow()
                     } else {
-                        localizedOfflineVisualLimitation(locale, transcriptText, cameraConnected)
+                        val err = aiRes.exceptionOrNull()
+                        cloudUsageRepository?.recordGeminiFailure(null, err?.message)
+                        val errMsg = err?.localizedMessage ?: ""
+                        if (errMsg.contains("quota", ignoreCase = true) || errMsg.contains("429")) {
+                            "Cloud AI quota reached. Heard (${recognized.providerLabel}): \"$transcriptText\"."
+                        } else {
+                            localizedOfflineVisualLimitation(locale, transcriptText, cameraConnected)
+                        }
                     }
                 }
             } else {

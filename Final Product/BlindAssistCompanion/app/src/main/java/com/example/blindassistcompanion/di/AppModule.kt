@@ -12,6 +12,7 @@ import com.example.blindassistcompanion.data.audio.AndroidFeedbackCuePlayer
 import com.example.blindassistcompanion.data.audio.AndroidLocalPcmRecorder
 import com.example.blindassistcompanion.data.audio.BluetoothAudioRecorderImpl
 import com.example.blindassistcompanion.data.audio.CentralAudioArbitrator
+import com.example.blindassistcompanion.data.cloud.SharedPreferencesCloudUsageRepository
 import com.example.blindassistcompanion.data.hardware.AndroidMediaButtonGlassesHandler
 import com.example.blindassistcompanion.data.camera.AndroidSampleFrameProvider
 import com.example.blindassistcompanion.data.camera.SampleFrameProvider
@@ -41,6 +42,7 @@ import com.example.blindassistcompanion.data.tts.AndroidTtsRepositoryImpl
 import com.example.blindassistcompanion.data.tts.SharedPreferencesTtsPreferencesRepository
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.audio.FeedbackCuePlayer
+import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
 import com.example.blindassistcompanion.domain.hardware.UnintegratedWakeWordEngine
 import com.example.blindassistcompanion.domain.hardware.WakeWordEngine
@@ -126,8 +128,9 @@ object AppModule {
             "https://api.sarvam.ai/"
         }
 
-        // No HTTP body or header logging so subscription keys and audio payloads are never exposed in logs.
+        // No HTTP body or header logging and no automatic transport retries so billable audio is never double-charged.
         val client = OkHttpClient.Builder()
+            .retryOnConnectionFailure(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
@@ -322,4 +325,10 @@ abstract class RepositoryModule {
     abstract fun bindOfflineVisualAiEngine(
         impl: GemmaVisualAiEngine
     ): OfflineVisualAiEngine
+
+    @Binds
+    @Singleton
+    abstract fun bindCloudUsageRepository(
+        impl: SharedPreferencesCloudUsageRepository
+    ): CloudUsageRepository
 }

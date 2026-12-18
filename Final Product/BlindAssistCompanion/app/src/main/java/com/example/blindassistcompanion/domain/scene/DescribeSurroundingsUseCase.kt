@@ -1,5 +1,8 @@
 package com.example.blindassistcompanion.domain.scene
 
+import com.example.blindassistcompanion.domain.cloud.CloudGateDecision
+import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
+import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
@@ -18,11 +21,32 @@ sealed class SceneDescriptionState {
     data class Error(val message: String) : SceneDescriptionState()
 }
 
-class DescribeSurroundingsUseCase @Inject constructor(
+class DescribeSurroundingsUseCase private constructor(
     private val cameraRepository: CameraRepository,
     private val generativeAiRepository: GenerativeAiRepository,
-    private val ttsRepository: TtsRepository
+    private val ttsRepository: TtsRepository,
+    private val cloudUsageRepository: CloudUsageRepository?,
+    @Suppress("UNUSED_PARAMETER") marker: Int
 ) {
+    @Inject
+    constructor(
+        cameraRepository: CameraRepository,
+        generativeAiRepository: GenerativeAiRepository,
+        ttsRepository: TtsRepository,
+        cloudUsageRepository: CloudUsageRepository
+    ) : this(
+        cameraRepository = cameraRepository,
+        generativeAiRepository = generativeAiRepository,
+        ttsRepository = ttsRepository,
+        cloudUsageRepository = cloudUsageRepository,
+        marker = 0
+    )
+
+    constructor(
+        cameraRepository: CameraRepository,
+        generativeAiRepository: GenerativeAiRepository,
+        ttsRepository: TtsRepository
+    ) : this(cameraRepository, generativeAiRepository, ttsRepository, null, 1)
     operator fun invoke(customPrompt: String? = null): Flow<SceneDescriptionState> = flow {
         try {
             emit(SceneDescriptionState.FetchingImage)
@@ -44,6 +68,14 @@ class DescribeSurroundingsUseCase @Inject constructor(
                 return@flow
             }
 
+            val fingerprint = CloudGovernancePolicy.fingerprintBytes(frame.imageBytes, customPrompt.orEmpty())
+            val gate = cloudUsageRepository?.tryBeginGeminiVision(fingerprint) ?: CloudGateDecision.Allowed
+            if (gate is CloudGateDecision.Denied) {
+                ttsRepository.speak(gate.reason)
+                emit(SceneDescriptionState.Error(gate.reason))
+                return@flow
+            }
+
             val descriptionResult = if (customPrompt != null) {
                 generativeAiRepository.askAssistant(frame.imageBytes, customPrompt)
             } else {
@@ -51,7 +83,9 @@ class DescribeSurroundingsUseCase @Inject constructor(
             }
 
             if (descriptionResult.isFailure) {
-                val errorMsg = descriptionResult.exceptionOrNull()?.localizedMessage ?: ""
+                val err = descriptionResult.exceptionOrNull()
+                cloudUsageRepository?.recordGeminiFailure(null, err?.message)
+                val errorMsg = err?.localizedMessage ?: ""
                 val friendlyMessage = if (errorMsg.contains("quota", ignoreCase = true) || errorMsg.contains("429")) {
                     "The daily limit for AI descriptions has been reached. Please try again later."
                 } else {
@@ -61,6 +95,7 @@ class DescribeSurroundingsUseCase @Inject constructor(
                 emit(SceneDescriptionState.Error(friendlyMessage))
                 return@flow
             }
+            cloudUsageRepository?.recordGeminiSuccess()
 
             val description = descriptionResult.getOrThrow()
             emit(SceneDescriptionState.Speaking)

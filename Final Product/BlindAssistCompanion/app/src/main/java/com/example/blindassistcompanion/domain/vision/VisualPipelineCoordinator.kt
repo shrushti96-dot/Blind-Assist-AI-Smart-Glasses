@@ -1,6 +1,9 @@
 package com.example.blindassistcompanion.domain.vision
 
 import com.example.blindassistcompanion.data.performance.SystemResourceGovernor
+import com.example.blindassistcompanion.domain.cloud.CloudGateDecision
+import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
+import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.model.CameraFrame
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
@@ -33,7 +36,8 @@ class VisualPipelineCoordinator @Inject constructor(
     private val gemmaEngine: OfflineVisualAiEngine,
     private val generativeAiRepository: GenerativeAiRepository,
     private val whisperEngine: WhisperSpeechRecognitionEngine,
-    private val resourceGovernor: SystemResourceGovernor
+    private val resourceGovernor: SystemResourceGovernor,
+    private val cloudUsageRepository: CloudUsageRepository
 ) {
     private val pipelineMutex = Mutex()
 
@@ -227,45 +231,64 @@ class VisualPipelineCoordinator @Inject constructor(
             }
         }
 
-        // 2. Online optional Gemini fallback when configured.
+        // 2. Online optional Gemini fallback ONLY if permitted by cloud usage governance & daily/monthly budget.
+        var blockedCloudReason: String? = null
         if (isOnline && generativeAiRepository.isConfigured) {
-            val langName = when (locale) {
-                SupportedTtsLocale.HI_IN -> "Hindi"
-                SupportedTtsLocale.MR_IN -> "Marathi"
-                SupportedTtsLocale.EN_IN -> "English"
-            }
-            val prompt = """
-                You are an assistive AI for a visually impaired person. Answer concisely in 1 to 2 short sentences in $langName.
-                Only describe visible elements; never claim exact physical distances or that a route is safe.
-                User question: "$userQuestion"
-            """.trimIndent()
-            val geminiRes = generativeAiRepository.askAssistant(frame.imageBytes, prompt)
-            if (geminiRes.isSuccess) {
-                val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
-                resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, endToEndMs = e2eMs, note = "Gemini Cloud Vision")
-                return@withLock VisualPipelineExecutionResult(
-                    spokenText = geminiRes.getOrThrow(),
-                    preferredSpeechLocale = locale,
-                    providerSummary = "Gemini Cloud"
-                )
+            val reqFingerprint = CloudGovernancePolicy.fingerprintBytes(frame.imageBytes, userQuestion)
+            val gate = cloudUsageRepository?.tryBeginGeminiVision(reqFingerprint) ?: CloudGateDecision.Allowed
+            if (gate is CloudGateDecision.Allowed) {
+                val langName = when (locale) {
+                    SupportedTtsLocale.HI_IN -> "Hindi"
+                    SupportedTtsLocale.MR_IN -> "Marathi"
+                    SupportedTtsLocale.EN_IN -> "English"
+                }
+                val prompt = """
+                    You are an assistive AI for a visually impaired person. Answer concisely in 1 to 2 short sentences in $langName.
+                    Only describe visible elements; never claim exact physical distances or that a route is safe.
+                    User question: "$userQuestion"
+                """.trimIndent()
+                val geminiRes = generativeAiRepository.askAssistant(frame.imageBytes, prompt)
+                if (geminiRes.isSuccess) {
+                    cloudUsageRepository?.recordGeminiSuccess()
+                    val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+                    resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, endToEndMs = e2eMs, note = "Gemini Cloud Vision")
+                    return@withLock VisualPipelineExecutionResult(
+                        spokenText = geminiRes.getOrThrow(),
+                        preferredSpeechLocale = locale,
+                        providerSummary = "Gemini Cloud"
+                    )
+                } else {
+                    val err = geminiRes.exceptionOrNull()
+                    cloudUsageRepository?.recordGeminiFailure(null, err?.message)
+                }
+            } else if (gate is CloudGateDecision.Denied) {
+                blockedCloudReason = gate.reason
             }
         }
 
-        // 3. Honest fallback: report Gemma pending import + offer grounded local object detection findings cleanly.
+        // 3. Honest fallback: report Gemma pending or cloud limit + grounded local object detection findings cleanly.
         val detRes = objectDetector.detectObjects(frame.imageBytes)
         val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
         val yoloSummary = detRes.getOrNull()?.let { det ->
-            resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, yoloMs = det.latencyMs, endToEndMs = e2eMs, note = "Gemma missing; YOLO fallback")
+            resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, yoloMs = det.latencyMs, endToEndMs = e2eMs, note = "Local YOLO fallback")
             formatDetections(det.objects, locale)
         } ?: ""
 
-        val prefix = when (locale) {
-            SupportedTtsLocale.EN_IN -> "Offline Gemma visual model is not imported yet."
-            SupportedTtsLocale.HI_IN -> "ऑफलाइन जेम्मा विजुअल मॉडल अभी इम्पोर्ट नहीं किया गया है।"
-            SupportedTtsLocale.MR_IN -> "ऑफलाइन जेम्मा व्हिज्युअल मॉडेल अद्याप इम्पोर्ट केलेले नाही."
+        val prefix = if (blockedCloudReason != null) {
+            when (locale) {
+                SupportedTtsLocale.EN_IN -> blockedCloudReason
+                SupportedTtsLocale.HI_IN -> "क्लाउड विजुअल सीमा समाप्त या बंद है। स्थानीय वस्तु पहचान चल रही है।"
+                SupportedTtsLocale.MR_IN -> "क्लाउड व्हिज्युअल मर्यादा पूर्ण किंवा बंद आहे. स्थानिक वस्तू ओळख सुरू आहे."
+            }
+        } else {
+            when (locale) {
+                SupportedTtsLocale.EN_IN -> "Offline Gemma visual model is not imported yet."
+                SupportedTtsLocale.HI_IN -> "ऑफलाइन जेम्मा विजुअल मॉडल अभी इम्पोर्ट नहीं किया गया है।"
+                SupportedTtsLocale.MR_IN -> "ऑफलाइन जेम्मा व्हिज्युअल मॉडेल अद्याप इम्पोर्ट केलेले नाही."
+            }
         }
         val combined = if (yoloSummary.isNotBlank()) "$prefix $yoloSummary" else prefix
-        VisualPipelineExecutionResult(combined, locale, "Gemma not imported")
+        VisualPipelineExecutionResult(combined, locale, blockedCloudReason ?: "Gemma not imported")
     }
 
     private suspend fun captureFreshFrameOrError(locale: SupportedTtsLocale): CameraFrame? {

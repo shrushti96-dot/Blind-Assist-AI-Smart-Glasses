@@ -10,6 +10,10 @@ import com.example.blindassistcompanion.domain.assistant.AssistantSessionStateMa
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.audio.AudioPriority
 import com.example.blindassistcompanion.domain.audio.HapticCue
+import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
+import com.example.blindassistcompanion.domain.cloud.CloudQuotaLimits
+import com.example.blindassistcompanion.domain.cloud.CloudUsageLedger
+import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
 import com.example.blindassistcompanion.domain.hardware.GlassesButtonEvent
 import com.example.blindassistcompanion.domain.hardware.GlassesConnectionState
@@ -194,11 +198,14 @@ class DashboardViewModel @Inject constructor(
     private val bluetoothControlHandler: BluetoothControlHandler,
     private val audioArbitrator: AudioArbitrator,
     private val offlineVisualAiEngine: OfflineVisualAiEngine,
-    private val resourceGovernor: SystemResourceGovernor
+    private val resourceGovernor: SystemResourceGovernor,
+    private val cloudUsageRepository: CloudUsageRepository
 ) : ViewModel() {
 
     val runtimeMetrics: StateFlow<Stage3RuntimeMetrics> = resourceGovernor.metrics
     val gemmaModelInfo: StateFlow<GemmaModelInfo> = offlineVisualAiEngine.modelInfo
+    val cloudLimits: StateFlow<CloudQuotaLimits> = cloudUsageRepository.limits
+    val cloudLedger: StateFlow<CloudUsageLedger> = cloudUsageRepository.ledger
 
     private val _sceneState = MutableStateFlow<SceneDescriptionState>(SceneDescriptionState.Idle)
     val sceneState = _sceneState.asStateFlow()

@@ -50,6 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.blindassistcompanion.data.performance.Stage3RuntimeMetrics
+import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
+import com.example.blindassistcompanion.domain.cloud.CloudQuotaLimits
+import com.example.blindassistcompanion.domain.cloud.CloudUsageLedger
 import com.example.blindassistcompanion.domain.vision.GemmaModelInfo
 import com.example.blindassistcompanion.presentation.dashboard.DashboardUiState
 import com.example.blindassistcompanion.presentation.dashboard.DashboardViewModel
@@ -68,10 +71,14 @@ fun DeviceStatusScreen(
     val uiState by viewModel.uiState.collectAsState()
     val metrics by viewModel.runtimeMetrics.collectAsState()
     val gemmaInfo by viewModel.gemmaModelInfo.collectAsState()
+    val cloudLimits by viewModel.cloudLimits.collectAsState()
+    val cloudLedger by viewModel.cloudLedger.collectAsState()
     DeviceStatusContent(
         uiState = uiState,
         runtimeMetrics = metrics,
         gemmaModelInfo = gemmaInfo,
+        cloudLimits = cloudLimits,
+        cloudLedger = cloudLedger,
         onToggleSampleMode = viewModel::setSampleTestMode,
         onSelectCameraSource = viewModel::selectCameraSource,
         onConnectCamera = viewModel::connectCamera,
@@ -87,6 +94,11 @@ fun DeviceStatusContent(
     uiState: DashboardUiState,
     runtimeMetrics: Stage3RuntimeMetrics = Stage3RuntimeMetrics(),
     gemmaModelInfo: GemmaModelInfo = GemmaModelInfo(),
+    cloudLimits: CloudQuotaLimits = CloudQuotaLimits(),
+    cloudLedger: CloudUsageLedger = CloudUsageLedger(
+        CloudGovernancePolicy.currentDayKey(),
+        CloudGovernancePolicy.currentMonthKey()
+    ),
     onToggleSampleMode: (Boolean) -> Unit,
     onSelectCameraSource: (CameraSourceType) -> Unit = {},
     onConnectCamera: () -> Unit,
@@ -189,13 +201,27 @@ fun DeviceStatusContent(
                 detail = "Stage 3 Visual AI: Bundled EfficientDet-Lite0 INT8 + ML Kit OCR v2 (Latin & Devanagari) + Gemma-4-E2B-it (${gemmaModelInfo.status.label})."
             )
             StatusInfoCard(
-                title = "Stage 3 Memory & Thermal Telemetry",
-                status = "${runtimeMetrics.availPhysicalRamMb} MB free / ${runtimeMetrics.totalPhysicalRamMb} MB · Thermal: ${runtimeMetrics.thermalStatusLabel}",
+                title = "Stage 3 Memory, Battery & Thermal",
+                status = "${runtimeMetrics.availPhysicalRamMb} MB free · Thermal: ${runtimeMetrics.thermalStatusLabel}",
                 detail = buildString {
                     appendLine("Active visual engine: ${runtimeMetrics.activeEngineNote}")
-                    appendLine("Process PSS / RSS: ${runtimeMetrics.processPssKb ?: "Unavailable"} KB / ${runtimeMetrics.processRssKb ?: "Unavailable"} KB")
+                    appendLine("Current PSS / RSS: ${runtimeMetrics.processPssKb ?: "Unavailable"} KB / ${runtimeMetrics.processRssKb ?: "Unavailable"} KB")
+                    appendLine("Peak PSS / RSS: ${runtimeMetrics.peakProcessPssKb ?: "Unavailable"} KB / ${runtimeMetrics.peakProcessRssKb ?: "Unavailable"} KB (Peak Thermal: ${runtimeMetrics.peakThermalStatusLabel})")
+                    val batText = runtimeMetrics.batteryPercent?.let { "$it%${if (runtimeMetrics.isBatteryCharging) " (Charging)" else ""}" } ?: "Unavailable"
+                    val tempText = runtimeMetrics.batteryTempC?.let { "${String.format("%.1f", it)}°C" } ?: "N/A"
+                    val curText = runtimeMetrics.batteryCurrentMa?.let { "$it mA" } ?: "N/A"
+                    appendLine("Phone Battery: $batText · Temp: $tempText · Draw: $curText · Session Drain: ${runtimeMetrics.batteryDrainSinceLaunchPct ?: 0}%")
                     appendLine("Measured Camera / YOLO / OCR: ${runtimeMetrics.cameraCaptureMs ?: "N/A"} ms / ${runtimeMetrics.yoloLatencyMs ?: "N/A"} ms / ${runtimeMetrics.ocrLatencyMs ?: "N/A"} ms")
                     append("Gemma Init / Infer / E2E: ${runtimeMetrics.gemmaInitMs ?: "N/A"} ms / ${runtimeMetrics.gemmaInferMs ?: "N/A"} ms / ${runtimeMetrics.endToEndMs ?: "N/A"} ms")
+                }
+            )
+            StatusInfoCard(
+                title = "Cost & Cloud Quota Governance",
+                status = cloudLimits.operatingMode.label,
+                detail = buildString {
+                    appendLine("Sarvam Speech Audio (Daily / Monthly): ${cloudLedger.dailySarvamSecondsUsed}s/${cloudLimits.dailySarvamAudioSecondsLimit}s · ${cloudLedger.monthlySarvamSecondsUsed}s/${cloudLimits.monthlySarvamAudioSecondsLimit}s")
+                    appendLine("Gemini Vision Calls (Daily / Monthly): ${cloudLedger.dailyGeminiCalls}/${cloudLimits.dailyGeminiCallsLimit} · ${cloudLedger.monthlyGeminiCalls}/${cloudLimits.monthlyGeminiCallsLimit}")
+                    append("Saved by Local VAD: ${cloudLedger.blockedVadSilenceCount} silence clips · Dedup/Quota Blocked: ${cloudLedger.blockedDuplicateCount}/${cloudLedger.blockedQuotaCount}")
                 }
             )
 
