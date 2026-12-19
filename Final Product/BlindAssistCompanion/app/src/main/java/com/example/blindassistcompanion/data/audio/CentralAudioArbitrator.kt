@@ -17,6 +17,7 @@ import com.example.blindassistcompanion.domain.repository.TtsPreferencesReposito
 import com.example.blindassistcompanion.domain.repository.TtsRepository
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.UnifiedLanguageManager
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
 import com.example.blindassistcompanion.domain.speech.WarningTemplates
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -104,7 +105,8 @@ class CentralAudioArbitrator(
         ttsRepository: TtsRepository,
         speechRecognitionManager: SpeechRecognitionManager,
         cuePlayer: FeedbackCuePlayer,
-        ttsPreferencesRepository: TtsPreferencesRepository
+        ttsPreferencesRepository: TtsPreferencesRepository,
+        unifiedLanguageManager: UnifiedLanguageManager
     ) : this(
         ttsRepository = ttsRepository,
         speechRecognitionManager = speechRecognitionManager,
@@ -113,7 +115,7 @@ class CentralAudioArbitrator(
             val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
             am?.isEnabled == true && am.isTouchExplorationEnabled
         },
-        initialLocaleProvider = { ttsPreferencesRepository.preferences.value.preferredLocale }
+        initialLocaleProvider = { unifiedLanguageManager.resolveInteractionLocale() }
     )
 
     private val arbitrationLock = Any()
@@ -204,6 +206,9 @@ class CentralAudioArbitrator(
         }
 
         cuePlayer.playCue(hapticCue)
+        if (priority == AudioPriority.EMERGENCY) {
+            speechRecognitionManager?.stopActiveRecognition()
+        }
         speechRecognitionManager?.notifyTtsSpeaking(true)
         activeAnnounceJob = scope.launch {
             try {
@@ -249,6 +254,9 @@ class CentralAudioArbitrator(
         }
 
         cuePlayer.playCue(hapticCue)
+        if (priority == AudioPriority.EMERGENCY) {
+            speechRecognitionManager?.stopActiveRecognition()
+        }
         speechRecognitionManager?.notifyTtsSpeaking(true)
         return try {
             ttsRepository.speakAndAwait(text, locale.tag)

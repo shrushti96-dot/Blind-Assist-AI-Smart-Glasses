@@ -160,8 +160,9 @@ class AndroidTtsRepositoryImpl @Inject constructor(
 
         val offlineVoice = applyPreferencesForLocale(localeTag)
         if (offlineVoice == null) {
-            _lastMissingVoiceWarning.value =
-                "Offline voice pack missing for $localeTag; online TTS fallback disabled."
+            val warn = "Offline voice pack missing for $localeTag; online TTS fallback disabled."
+            _lastMissingVoiceWarning.value = warn
+            Log.w(TAG, warn)
             return false
         }
 

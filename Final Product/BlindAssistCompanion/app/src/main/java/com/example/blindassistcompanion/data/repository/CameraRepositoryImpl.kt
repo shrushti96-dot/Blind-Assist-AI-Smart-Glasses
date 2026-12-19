@@ -115,16 +115,53 @@ class CameraRepositoryImpl(
     }
 
     override suspend fun captureLatestFrame(): Result<CameraFrame> {
-        val source = sourceFor(_activeSourceType.value)
-        val result = source.captureFrame()
-        syncSnapshotFrom(source)
+        val activeType = _activeSourceType.value
+        val activeSource = sourceFor(activeType)
+        if (activeType == CameraSourceType.ESP32_WIFI &&
+            activeSource.connectionState.value !is CameraConnectionState.Connected &&
+            phoneCameraSource != null
+        ) {
+            // Ensure disconnected optional ESP32 hardware never blocks local phone-camera vision.
+            selectSource(CameraSourceType.PHONE_CAMERAX)
+            if (phoneCameraSource.connectionState.value !is CameraConnectionState.Connected) {
+                phoneCameraSource.connect()
+            }
+            val result = phoneCameraSource.captureFrame()
+            syncSnapshotFrom(phoneCameraSource)
+            return result
+        }
+        if (activeType == CameraSourceType.PHONE_CAMERAX &&
+            activeSource.connectionState.value !is CameraConnectionState.Connected
+        ) {
+            activeSource.connect()
+        }
+        val result = activeSource.captureFrame()
+        syncSnapshotFrom(activeSource)
         return result
     }
 
     override suspend fun captureHighResStill(): Result<CameraFrame> {
-        val source = sourceFor(_activeSourceType.value)
-        val result = source.captureHighResStill()
-        syncSnapshotFrom(source)
+        val activeType = _activeSourceType.value
+        val activeSource = sourceFor(activeType)
+        if (activeType == CameraSourceType.ESP32_WIFI &&
+            activeSource.connectionState.value !is CameraConnectionState.Connected &&
+            phoneCameraSource != null
+        ) {
+            selectSource(CameraSourceType.PHONE_CAMERAX)
+            if (phoneCameraSource.connectionState.value !is CameraConnectionState.Connected) {
+                phoneCameraSource.connect()
+            }
+            val result = phoneCameraSource.captureHighResStill()
+            syncSnapshotFrom(phoneCameraSource)
+            return result
+        }
+        if (activeType == CameraSourceType.PHONE_CAMERAX &&
+            activeSource.connectionState.value !is CameraConnectionState.Connected
+        ) {
+            activeSource.connect()
+        }
+        val result = activeSource.captureHighResStill()
+        syncSnapshotFrom(activeSource)
         return result
     }
 }

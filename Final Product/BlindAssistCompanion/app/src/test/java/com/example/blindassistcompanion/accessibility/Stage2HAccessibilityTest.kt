@@ -474,6 +474,7 @@ class Stage2HAccessibilityTest {
             locale: SupportedTtsLocale,
             outputWavFile: File,
             onCaptureStarted: () -> Unit,
+            onProcessingStarted: () -> Unit,
             autoDetectLanguage: Boolean
         ): Result<HybridSpeechResult> {
             onCaptureStarted()

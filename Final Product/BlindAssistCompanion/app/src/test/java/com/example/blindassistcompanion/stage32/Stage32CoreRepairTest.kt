@@ -1,5 +1,9 @@
 package com.example.blindassistcompanion.stage32
 
+import com.example.blindassistcompanion.data.camera.Esp32CameraSourcePlaceholder
+import com.example.blindassistcompanion.data.camera.SampleFramePayload
+import com.example.blindassistcompanion.data.camera.SampleImageCameraSource
+import com.example.blindassistcompanion.data.repository.CameraRepositoryImpl
 import com.example.blindassistcompanion.data.vision.LetterboxTransform
 import com.example.blindassistcompanion.data.vision.ObjectDetectionPostProcessor
 import com.example.blindassistcompanion.data.vision.OcrReadingOrderFormatter
@@ -15,6 +19,7 @@ import com.example.blindassistcompanion.domain.model.CameraSourceType
 import com.example.blindassistcompanion.domain.model.FamilyMember
 import com.example.blindassistcompanion.domain.repository.CallDispatchStatus
 import com.example.blindassistcompanion.domain.repository.CameraRepository
+import com.example.blindassistcompanion.domain.repository.CameraSource
 import com.example.blindassistcompanion.domain.repository.EmergencyPreferences
 import com.example.blindassistcompanion.domain.repository.EmergencySettingsRepository
 import com.example.blindassistcompanion.domain.repository.FamilyRepository
@@ -34,6 +39,7 @@ import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.SpeechRouteDecision
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
+import com.example.blindassistcompanion.domain.speech.UnifiedLanguageManager
 import com.example.blindassistcompanion.domain.speech.VoiceCommandIntent
 import com.example.blindassistcompanion.domain.speech.VoiceCommandRouter
 import com.example.blindassistcompanion.domain.speech.WhisperModelState
@@ -248,7 +254,7 @@ class Stage32CoreRepairTest {
             override fun refreshConnectivity() = false
             override fun isSpeechProviderReady(locale: SupportedTtsLocale, autoDetectLanguage: Boolean) = true
             override fun evaluateRoute(localeTag: String, isNativeVerifiedOffline: Boolean) = lastRouteDecision.value
-            override suspend fun recognizeSingleUtterance(locale: SupportedTtsLocale, outputWavFile: File, onCaptureStarted: () -> Unit, autoDetectLanguage: Boolean): Result<HybridSpeechResult> {
+            override suspend fun recognizeSingleUtterance(locale: SupportedTtsLocale, outputWavFile: File, onCaptureStarted: () -> Unit, onProcessingStarted: () -> Unit, autoDetectLanguage: Boolean): Result<HybridSpeechResult> {
                 onCaptureStarted()
                 return if (scriptedSpeech.isNotEmpty()) {
                     scriptedSpeech.removeFirst()
@@ -340,7 +346,7 @@ class Stage32CoreRepairTest {
             override fun refreshConnectivity() = false
             override fun isSpeechProviderReady(locale: SupportedTtsLocale, autoDetectLanguage: Boolean) = true
             override fun evaluateRoute(localeTag: String, isNativeVerifiedOffline: Boolean) = lastRouteDecision.value
-            override suspend fun recognizeSingleUtterance(locale: SupportedTtsLocale, outputWavFile: File, onCaptureStarted: () -> Unit, autoDetectLanguage: Boolean): Result<HybridSpeechResult> {
+            override suspend fun recognizeSingleUtterance(locale: SupportedTtsLocale, outputWavFile: File, onCaptureStarted: () -> Unit, onProcessingStarted: () -> Unit, autoDetectLanguage: Boolean): Result<HybridSpeechResult> {
                 onCaptureStarted()
                 silentCalls++
                 kotlinx.coroutines.delay(6_000L)
@@ -416,6 +422,111 @@ class Stage32CoreRepairTest {
         assertTrue(fakeAudio.spokenHistory.any { it.contains("inactivity") })
         assertEquals(AssistantSessionState.STOPPED, stateMachine.state.value)
         assertTrue(silentCalls >= 5)
+    }
+
+    @Test
+    fun unifiedLanguageManager_neverForcesStaleHindiInAutoModeAndIgnoresStrayDevanagariDanda() {
+        val prefs = MutableStateFlow(
+            TtsPreferences(
+                preferredLocale = SupportedTtsLocale.HI_IN, // stale fallback from earlier setup
+                autoDetectLanguage = true
+            )
+        )
+        val prefsRepo = object : TtsPreferencesRepository {
+            override val preferences = prefs
+            override fun setPreferredLocale(locale: SupportedTtsLocale) {}
+            override fun setSpeechRate(rate: Float) {}
+            override fun setPitch(pitch: Float) {}
+        }
+        val langMgr = UnifiedLanguageManager(prefsRepo)
+        // Auto mode session must start cleanly in EN_IN, NOT forced HI_IN
+        assertEquals(SupportedTtsLocale.EN_IN, langMgr.beginSessionLocale())
+
+        langMgr.updateFromUtterance(SupportedTtsLocale.MR_IN)
+        assertEquals(SupportedTtsLocale.MR_IN, langMgr.resolveInteractionLocale())
+
+        langMgr.updateFromUtterance(SupportedTtsLocale.EN_IN)
+        assertEquals(SupportedTtsLocale.EN_IN, langMgr.resolveInteractionLocale())
+
+        // English OCR page with stray Devanagari danda/artifact must remain EN_IN
+        val docLocale = UnifiedLanguageManager.resolveDocumentLocale(
+            paragraphs = listOf(OcrParagraph("NeuroEdge FREE |॥ 2026 Report", false)),
+            fullText = "NeuroEdge FREE |॥ 2026 Report",
+            conversationLocale = SupportedTtsLocale.HI_IN
+        )
+        assertEquals(SupportedTtsLocale.EN_IN, docLocale)
+
+        // Genuine Marathi printed document with MR_IN conversation stays MR_IN
+        val mrDoc = UnifiedLanguageManager.resolveDocumentLocale(
+            paragraphs = listOf(OcrParagraph("पुणे महानगरपालिका सूचना फलक", false)),
+            fullText = "पुणे महानगरपालिका सूचना फलक",
+            conversationLocale = SupportedTtsLocale.MR_IN
+        )
+        assertEquals(SupportedTtsLocale.MR_IN, mrDoc)
+    }
+
+    @Test
+    fun ocrReadingOrderFormatter_dropsStrayDandaNoiseAndPreservesCleanEnglish() {
+        val blocks = listOf(
+            RawOcrBlock("FREE", 10, 10, 110, 40, fromDevanagariRecognizer = false),
+            RawOcrBlock("।", 12, 10, 28, 40, fromDevanagariRecognizer = true),
+            RawOcrBlock("॥", 5, 60, 18, 90, fromDevanagariRecognizer = true),
+            RawOcrBlock("Open 24 Hours", 10, 100, 240, 130, fromDevanagariRecognizer = false)
+        )
+        val merged = OcrReadingOrderFormatter.mergeAndOrderBlocks(blocks)
+        assertTrue(merged.contains("FREE"))
+        assertTrue(merged.contains("Open 24 Hours"))
+        assertFalse(merged.contains("।"))
+        assertFalse(merged.contains("॥"))
+    }
+
+    @Test
+    fun cameraRepository_fallsBackToPhoneCameraWhenEsp32IsDisconnected() = runTest {
+        val phoneConnected = MutableStateFlow<CameraConnectionState>(CameraConnectionState.Disconnected)
+        val phoneFrameFlow = MutableStateFlow<CameraFrame?>(null)
+        val fakePhoneSource = object : CameraSource {
+            override val sourceType = CameraSourceType.PHONE_CAMERAX
+            override val connectionState = phoneConnected
+            override val latestFrame = phoneFrameFlow
+            override val measuredFps = MutableStateFlow<Float?>(30f)
+            override val measuredLatencyMs = MutableStateFlow<Long?>(25L)
+            override suspend fun connect(): Result<Unit> {
+                phoneConnected.value = CameraConnectionState.Connected
+                return Result.success(Unit)
+            }
+            override suspend fun disconnect(): Result<Unit> {
+                phoneConnected.value = CameraConnectionState.Disconnected
+                return Result.success(Unit)
+            }
+            override suspend fun captureFrame(): Result<CameraFrame> {
+                val frame = CameraFrame(
+                    imageBytes = byteArrayOf(1, 2, 3),
+                    width = 640,
+                    height = 480,
+                    capturedAtEpochMs = 100L,
+                    receivedAtEpochMs = 100L,
+                    sourceType = CameraSourceType.PHONE_CAMERAX,
+                    isTestSample = false
+                )
+                phoneFrameFlow.value = frame
+                return Result.success(frame)
+            }
+        }
+        val repo = CameraRepositoryImpl(
+            esp32Source = Esp32CameraSourcePlaceholder(),
+            sampleSource = SampleImageCameraSource({ SampleFramePayload(byteArrayOf(9), 10, 10) }),
+            scope = backgroundScope,
+            phoneCameraSource = fakePhoneSource,
+            initialSourceType = CameraSourceType.ESP32_WIFI
+        )
+
+        val latestRes = repo.captureLatestFrame()
+        assertTrue(latestRes.isSuccess)
+        assertEquals(CameraSourceType.PHONE_CAMERAX, repo.activeSourceType.value)
+        assertEquals(CameraConnectionState.Connected, repo.connectionState.value)
+
+        val stillRes = repo.captureHighResStill()
+        assertTrue(stillRes.isSuccess)
     }
 
     private class NoOpTts : TtsRepository {

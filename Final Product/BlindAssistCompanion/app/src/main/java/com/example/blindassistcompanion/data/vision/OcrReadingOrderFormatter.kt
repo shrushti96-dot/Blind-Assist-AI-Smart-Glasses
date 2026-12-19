@@ -39,10 +39,10 @@ object OcrReadingOrderFormatter {
         }
         if (cleaned.isEmpty()) return emptyList()
 
-        // Prefer Devanagari recognizer blocks when overlapping with garbled Latin detections,
-        // while keeping genuine Latin/numeric tokens that do not overlap Devanagari text.
+        // Prefer Devanagari recognizer blocks when genuine Devanagari script overlaps garbled Latin,
+        // without letting 1-char Devanagari punctuation artifacts (e.g., ।) overwrite clean English words.
         val prioritized = cleaned.sortedWith(
-            compareByDescending<RawOcrBlock> { containsDevanagari(it.text) }
+            compareByDescending<RawOcrBlock> { containsSubstantialDevanagari(it.text) }
                 .thenByDescending { it.fromDevanagariRecognizer && !looksLikePureLatinAscii(it.text) }
                 .thenByDescending { it.text.length }
         )
@@ -127,13 +127,20 @@ object OcrReadingOrderFormatter {
     }
 
     private fun isLikelyBackgroundSpeck(text: String): Boolean {
-        if (text.length == 1 && !text[0].isDigit() && text[0] !in '\u0900'..'\u097F') return true
-        if (text.all { !it.isLetterOrDigit() && it !in '\u0900'..'\u097F' }) return true
+        if (text == "।" || text == "॥") return true
+        val letterOrDigitCount = text.count {
+            it in 'a'..'z' || it in 'A'..'Z' || it.isDigit() || it in '\u0904'..'\u0939' || it in '\u0958'..'\u0961'
+        }
+        if (letterOrDigitCount == 0) return true
+        if (text.length == 1 && !text[0].isDigit() && text[0] !in '\u0904'..'\u0939') return true
         return false
     }
 
     private fun looksLikePureLatinAscii(text: String): Boolean =
         text.all { it.code < 128 } && text.any { it.isLetterOrDigit() }
+
+    fun containsSubstantialDevanagari(text: String): Boolean =
+        text.count { it in '\u0904'..'\u0939' || it in '\u0958'..'\u0961' } >= 2
 
     fun containsDevanagari(text: String): Boolean = text.any { it in '\u0900'..'\u097F' }
     fun containsLatin(text: String): Boolean = text.any { it in 'a'..'z' || it in 'A'..'Z' }

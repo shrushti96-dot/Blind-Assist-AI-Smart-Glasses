@@ -8,6 +8,7 @@ import com.example.blindassistcompanion.domain.model.CameraFrame
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.UnifiedLanguageManager
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
 import com.example.blindassistcompanion.domain.speech.WarningTemplates
 import com.example.blindassistcompanion.domain.speech.WhisperSpeechRecognitionEngine
@@ -155,12 +156,8 @@ class VisualPipelineCoordinator @Inject constructor(
                 return@withLock VisualPipelineExecutionResult(emptyReply, locale, "ML Kit OCR (${ocr.latencyMs} ms)")
             }
 
-            // Preserve verbatim text; select natural TTS voice matching detected script or active locale.
-            val readLocale = when {
-                ocr.containsDevanagari && locale == SupportedTtsLocale.MR_IN -> SupportedTtsLocale.MR_IN
-                ocr.containsDevanagari -> SupportedTtsLocale.HI_IN
-                else -> SupportedTtsLocale.EN_IN
-            }
+            // Preserve verbatim text; separate printed document script from conversation status language.
+            val readLocale = UnifiedLanguageManager.resolveDocumentLocale(ocr.paragraphs, ocr.fullText, locale)
             val cleanForSpeech = ocr.fullText.replace('\n', ' ').trim()
             VisualPipelineExecutionResult(
                 spokenText = cleanForSpeech,

@@ -285,6 +285,7 @@ interface SpeechRecognitionManager {
         locale: SupportedTtsLocale,
         outputWavFile: File,
         onCaptureStarted: () -> Unit = {},
+        onProcessingStarted: () -> Unit = {},
         autoDetectLanguage: Boolean = false
     ): Result<HybridSpeechResult>
     fun stopActiveRecognition()

@@ -15,6 +15,7 @@ import com.example.blindassistcompanion.domain.repository.SosPlatformGateway
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.repository.TtsRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.UnifiedLanguageManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -42,6 +43,7 @@ class SosViewModel private constructor(
     private val audioArbitrator: AudioArbitrator?,
     private val ttsPreferencesRepository: TtsPreferencesRepository?,
     private val emergencySettingsRepository: EmergencySettingsRepository?,
+    private val unifiedLanguageManager: UnifiedLanguageManager?,
     @Suppress("UNUSED_PARAMETER") marker: Int
 ) : ViewModel() {
 
@@ -52,7 +54,8 @@ class SosViewModel private constructor(
         sosPlatformGateway: SosPlatformGateway,
         audioArbitrator: AudioArbitrator,
         ttsPreferencesRepository: TtsPreferencesRepository,
-        emergencySettingsRepository: EmergencySettingsRepository
+        emergencySettingsRepository: EmergencySettingsRepository,
+        unifiedLanguageManager: UnifiedLanguageManager
     ) : this(
         familyRepository = familyRepository,
         ttsRepository = ttsRepository,
@@ -60,6 +63,7 @@ class SosViewModel private constructor(
         audioArbitrator = audioArbitrator,
         ttsPreferencesRepository = ttsPreferencesRepository,
         emergencySettingsRepository = emergencySettingsRepository,
+        unifiedLanguageManager = unifiedLanguageManager,
         marker = 0
     )
 
@@ -75,6 +79,7 @@ class SosViewModel private constructor(
         audioArbitrator = null,
         ttsPreferencesRepository = null,
         emergencySettingsRepository = null,
+        unifiedLanguageManager = null,
         marker = 1
     )
 
@@ -91,6 +96,7 @@ class SosViewModel private constructor(
         audioArbitrator = null,
         ttsPreferencesRepository = null,
         emergencySettingsRepository = emergencySettingsRepository,
+        unifiedLanguageManager = null,
         marker = 2
     )
 
@@ -444,7 +450,9 @@ class SosViewModel private constructor(
     }
 
     private fun speakEmergency(text: String, cue: HapticCue = HapticCue.NONE) {
-        val locale = ttsPreferencesRepository?.preferences?.value?.preferredLocale ?: SupportedTtsLocale.EN_IN
+        val locale = unifiedLanguageManager?.resolveInteractionLocale()
+            ?: ttsPreferencesRepository?.preferences?.value?.preferredLocale
+            ?: SupportedTtsLocale.EN_IN
         if (audioArbitrator != null) {
             audioArbitrator.announce(AudioPriority.EMERGENCY, text, locale, cue)
         } else {

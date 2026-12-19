@@ -7,6 +7,7 @@ import com.example.blindassistcompanion.domain.audio.HapticCue
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.UnifiedLanguageManager
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
 import com.example.blindassistcompanion.domain.speech.WarningTemplates
 import kotlinx.coroutines.CancellationException
@@ -96,7 +97,8 @@ class ObstacleAlertMonitor @Inject constructor(
     private val objectDetector: LocalObjectDetector,
     private val audioArbitrator: AudioArbitrator,
     private val resourceGovernor: SystemResourceGovernor,
-    private val ttsPreferencesRepository: TtsPreferencesRepository
+    private val ttsPreferencesRepository: TtsPreferencesRepository,
+    private val unifiedLanguageManager: UnifiedLanguageManager = UnifiedLanguageManager(ttsPreferencesRepository)
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val tracker = ObstacleTemporalTracker()
@@ -120,7 +122,7 @@ class ObstacleAlertMonitor @Inject constructor(
 
     fun startMonitoring() {
         if (_isMonitoring.value) return
-        val locale = ttsPreferencesRepository.preferences.value.preferredLocale
+        val locale = unifiedLanguageManager.resolveInteractionLocale()
         val initRes = objectDetector.ensureInitialized()
         if (initRes.isFailure) {
             val msg = "Obstacle detector model failed to initialize."
@@ -142,7 +144,7 @@ class ObstacleAlertMonitor @Inject constructor(
         monitorJob = scope.launch {
             try {
                 while (isActive && _isMonitoring.value) {
-                    val activeLocale = ttsPreferencesRepository.preferences.value.preferredLocale
+                    val activeLocale = unifiedLanguageManager.resolveInteractionLocale()
                     val sys = resourceGovernor.sampleSystemSnapshot("Obstacle Alert Monitor")
                     if (sys.thermalStatusLabel == "Severe" ||
                         sys.thermalStatusLabel == "Critical" ||
@@ -207,7 +209,7 @@ class ObstacleAlertMonitor @Inject constructor(
         _isMonitoring.value = false
         tracker.reset()
         if (announce) {
-            val locale = ttsPreferencesRepository.preferences.value.preferredLocale
+            val locale = unifiedLanguageManager.resolveInteractionLocale()
             val msg = when (locale) {
                 SupportedTtsLocale.EN_IN -> "Obstacle alerts stopped."
                 SupportedTtsLocale.HI_IN -> "बाधा चेतावनी बंद कर दी गई है।"

@@ -176,6 +176,7 @@ class DefaultSpeechRecognitionManager(
         locale: SupportedTtsLocale,
         outputWavFile: File,
         onCaptureStarted: () -> Unit,
+        onProcessingStarted: () -> Unit,
         autoDetectLanguage: Boolean
     ): Result<HybridSpeechResult> = withContext(Dispatchers.IO) {
         val recorder = localPcmRecorder
@@ -283,7 +284,10 @@ class DefaultSpeechRecognitionManager(
             return@withContext Result.failure(NoSpeechTimeoutException("No speech detected during listening window."))
         }
 
-        // Local Voice Activity Detection + silence trimming BEFORE any paid cloud upload
+        // Notify UI/state machine immediately when audio capture ends so PROCESSING state starts right away.
+        onProcessingStarted()
+
+        // Local Voice Activity Detection + silence trimming BEFORE Sarvam upload or Whisper decode
         val trimmedWavFile = File(outputWavFile.parentFile ?: outputWavFile.absoluteFile.parentFile, "vad_${outputWavFile.name}")
         val maxUploadMs = (cloudLimits?.maxSingleAudioUploadSeconds ?: 12) * 1000L
         val vadAnalysis = LocalVoiceActivityDetector.analyzeAndTrimWav(
@@ -313,8 +317,8 @@ class DefaultSpeechRecognitionManager(
             if (gateDecision is CloudGateDecision.Allowed) {
                 val sarvamStart = System.currentTimeMillis()
                 val sarvamRes = trySarvamTranscribeDetailed(cloudAudioFile, locale, autoDetectLanguage)
-                trimmedWavFile.delete()
                 if (sarvamRes.isSuccess) {
+                    trimmedWavFile.delete()
                     cloudUsageRepository?.recordSarvamSuccess(billableAudioMs)
                     val stt = sarvamRes.getOrThrow()
                     val latency = (System.currentTimeMillis() - sarvamStart).coerceAtLeast(1L)
@@ -349,17 +353,15 @@ class DefaultSpeechRecognitionManager(
                     }
                 }
             } else if (gateDecision is CloudGateDecision.Denied) {
-                trimmedWavFile.delete()
                 runCatching {
                     Log.i(TAG, "Sarvam skipped by local-first governance: ${gateDecision.reason}")
                 }
             }
-        } else {
-            trimmedWavFile.delete()
         }
 
         // Step 2: Offline Whisper / fallback if Whisper unavailable
         if (!hasWhisperModel) {
+            trimmedWavFile.delete()
             if (nativeEnAvailable && autoDetectLanguage) {
                 val nativeLock = acquireMicForNativeStt()
                 if (nativeLock.isSuccess) {
@@ -404,7 +406,12 @@ class DefaultSpeechRecognitionManager(
         } else {
             WhisperSpeechLanguage.fromLocaleTag(locale.tag)
         }
-        val whisperRes = whisperEngine.transcribeWavFile(outputWavFile, whisperLang)
+        val whisperInputWav = cloudAudioFile.takeIf { it.exists() && it.length() > 44L } ?: outputWavFile
+        val whisperRes = try {
+            whisperEngine.transcribeWavFile(whisperInputWav, whisperLang)
+        } finally {
+            trimmedWavFile.delete()
+        }
         whisperRes.fold(
             onSuccess = { transcription ->
                 val rawDetected = transcription.detectedLanguageCode ?: whisperLang.whisperCode
@@ -420,7 +427,7 @@ class DefaultSpeechRecognitionManager(
                             runCatching {
                                 Log.d(
                                     TAG,
-                                    "Whisper Auto: rawLang=$rawDetected -> resolved=${resolvedLocale.tag} latency=${transcription.inferenceLatencyMs}ms text=\"$cleaned\""
+                                    "Whisper Auto: rawLang=$rawDetected -> resolved=${resolvedLocale.tag} latency=${transcription.inferenceLatencyMs}ms len=${cleaned.length}"
                                 )
                             }
                             Result.success(

@@ -269,7 +269,8 @@ class AndroidLocalPcmRecorder @Inject constructor(
                             val activeVoice = frameRms >= onsetRms || framePeak >= 750
                             if (activeVoice) {
                                 consecutiveVoiceFrames++
-                                if (consecutiveVoiceFrames >= 2 || framePeak >= 1_200) {
+                                val strongVoice = frameRms >= maxOf(onsetRms * 1.6, 380.0)
+                                if (consecutiveVoiceFrames >= 4 || (consecutiveVoiceFrames >= 2 && strongVoice)) {
                                     if (!speechDetectedInSession) {
                                         speechDetectedInSession = true
                                         speechStartedEpochMs = now

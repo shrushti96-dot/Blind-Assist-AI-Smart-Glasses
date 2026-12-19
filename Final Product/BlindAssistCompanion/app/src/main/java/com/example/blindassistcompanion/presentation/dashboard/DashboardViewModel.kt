@@ -29,6 +29,7 @@ import com.example.blindassistcompanion.domain.scene.SceneDescriptionState
 import com.example.blindassistcompanion.domain.speech.NormalAssistantStatus
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
+import com.example.blindassistcompanion.domain.speech.UnifiedLanguageManager
 import com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState
 import com.example.blindassistcompanion.domain.speech.WhisperModelState
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
@@ -202,7 +203,8 @@ class DashboardViewModel @Inject constructor(
     private val offlineVisualAiEngine: OfflineVisualAiEngine,
     private val resourceGovernor: SystemResourceGovernor,
     private val cloudUsageRepository: CloudUsageRepository,
-    private val obstacleAlertMonitor: ObstacleAlertMonitor
+    private val obstacleAlertMonitor: ObstacleAlertMonitor,
+    private val unifiedLanguageManager: UnifiedLanguageManager
 ) : ViewModel() {
 
     val runtimeMetrics: StateFlow<Stage3RuntimeMetrics> = resourceGovernor.metrics
@@ -376,7 +378,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun repeatLastResponse() {
-        audioArbitrator.repeatLastResponse(ttsPreferencesRepository.preferences.value.preferredLocale)
+        audioArbitrator.repeatLastResponse(unifiedLanguageManager.resolveInteractionLocale())
     }
 
     fun dismissEmergencyConfirmation() {
@@ -403,7 +405,8 @@ class DashboardViewModel @Inject constructor(
                 cameraRepository.connect()
             } else {
                 cameraRepository.disconnect()
-                cameraRepository.selectSource(CameraSourceType.ESP32_WIFI)
+                cameraRepository.selectSource(CameraSourceType.PHONE_CAMERAX)
+                cameraRepository.connect()
             }
         }
     }

@@ -134,14 +134,8 @@ object ReadingSpeechFormatter {
         return formatted.replace(Regex("\\s+"), " ").trim()
     }
 
-    private fun resolveParagraphLocale(text: String, fallback: SupportedTtsLocale): SupportedTtsLocale {
-        val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
-        return when {
-            hasDevanagari && fallback == SupportedTtsLocale.MR_IN -> SupportedTtsLocale.MR_IN
-            hasDevanagari -> SupportedTtsLocale.HI_IN
-            else -> SupportedTtsLocale.EN_IN
-        }
-    }
+    private fun resolveParagraphLocale(text: String, fallback: SupportedTtsLocale): SupportedTtsLocale =
+        UnifiedLanguageManager.resolveParagraphLocale(text, fallback)
 }
 
 @Singleton

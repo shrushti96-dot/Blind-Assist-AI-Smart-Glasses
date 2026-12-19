@@ -22,6 +22,7 @@ import com.example.blindassistcompanion.domain.speech.OfflineSetupRequiredExcept
 import com.example.blindassistcompanion.domain.speech.SpeechRecognitionManager
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.UncertainRecognitionException
+import com.example.blindassistcompanion.domain.speech.UnifiedLanguageManager
 import com.example.blindassistcompanion.domain.speech.VoiceCommandIntent
 import com.example.blindassistcompanion.domain.speech.VoiceCommandRouter
 import com.example.blindassistcompanion.domain.speech.WarningTemplateKey
@@ -168,7 +169,8 @@ class AssistantSessionStateMachine(
     defaultConversationMode: Boolean = false,
     private val accessibleReadingController: AccessibleReadingController? = null,
     private val obstacleAlertMonitor: ObstacleAlertMonitor? = null,
-    private val emergencySettingsRepository: EmergencySettingsRepository? = null
+    private val emergencySettingsRepository: EmergencySettingsRepository? = null,
+    private val unifiedLanguageManager: UnifiedLanguageManager = UnifiedLanguageManager(ttsPreferencesRepository)
 ) {
     @Inject
     constructor(
@@ -185,7 +187,8 @@ class AssistantSessionStateMachine(
         visualPipelineCoordinator: VisualPipelineCoordinator,
         accessibleReadingController: AccessibleReadingController,
         obstacleAlertMonitor: ObstacleAlertMonitor,
-        emergencySettingsRepository: EmergencySettingsRepository
+        emergencySettingsRepository: EmergencySettingsRepository,
+        unifiedLanguageManager: UnifiedLanguageManager
     ) : this(
         cacheDirProvider = { context.cacheDir },
         speechRecognitionManager = speechRecognitionManager,
@@ -201,7 +204,8 @@ class AssistantSessionStateMachine(
         defaultConversationMode = true,
         accessibleReadingController = accessibleReadingController,
         obstacleAlertMonitor = obstacleAlertMonitor,
-        emergencySettingsRepository = emergencySettingsRepository
+        emergencySettingsRepository = emergencySettingsRepository,
+        unifiedLanguageManager = unifiedLanguageManager
     )
 
     companion object {
@@ -371,7 +375,12 @@ class AssistantSessionStateMachine(
         return summary
     }
 
-    fun announceObstacleAlertsAvailability(locale: SupportedTtsLocale = _lastDetectedLocale.value) {
+    fun announceObstacleAlertsAvailability(
+        locale: SupportedTtsLocale = unifiedLanguageManager.resolveInteractionLocale()
+    ) {
+        if (_state.value == AssistantSessionState.LISTENING || _state.value == AssistantSessionState.PROCESSING) {
+            stopSession()
+        }
         val monitor = obstacleAlertMonitor
         if (monitor == null) {
             val msg = LocalizedAssistiveMessages.obstacleDetectorNotOperational(locale)
@@ -384,7 +393,12 @@ class AssistantSessionStateMachine(
         _statusText.value = if (activeNow) "Obstacle alerts active" else "Obstacle alerts stopped"
     }
 
-    fun announceReadTextAvailability(locale: SupportedTtsLocale = _lastDetectedLocale.value) {
+    fun announceReadTextAvailability(
+        locale: SupportedTtsLocale = unifiedLanguageManager.resolveInteractionLocale()
+    ) {
+        if (_state.value == AssistantSessionState.LISTENING || _state.value == AssistantSessionState.PROCESSING) {
+            stopSession()
+        }
         val coordinator = visualPipelineCoordinator
         if (coordinator == null) {
             val msg = LocalizedAssistiveMessages.readTextNotIntegrated(locale)
@@ -412,7 +426,7 @@ class AssistantSessionStateMachine(
     }
 
     fun executeNavigateHomeAction(speakFeedback: Boolean = true): String {
-        val locale = _lastDetectedLocale.value
+        val locale = unifiedLanguageManager.resolveInteractionLocale()
         val isOnline = speechRecognitionManager.refreshConnectivity()
         val outcome = navigationCoordinator?.launchWalkingNavigationToHome(isOnline)
             ?: NavigationLaunchOutcome.MapsUnavailable
@@ -436,13 +450,9 @@ class AssistantSessionStateMachine(
             var consecutiveUncertain = 0
             var listeningInactivityMs = 0L
             var awaitingNavigationDestination = false
-            val initialPrefs = ttsPreferencesRepository.preferences.value
             // In Automatic Multilingual Mode, do not lock initial session greeting to a stale manual locale like Hindi.
-            var sessionLocale = if (initialPrefs.autoDetectLanguage) {
-                SupportedTtsLocale.EN_IN
-            } else {
-                initialPrefs.preferredLocale
-            }
+            var sessionLocale = unifiedLanguageManager.beginSessionLocale()
+            _lastDetectedLocale.value = sessionLocale
 
             do {
                 val prefs = ttsPreferencesRepository.preferences.value
@@ -450,6 +460,7 @@ class AssistantSessionStateMachine(
                 val inactivityLimitMs = prefs.sessionInactivityTimeoutSec * 1_000L
                 if (!autoDetect) {
                     sessionLocale = prefs.preferredLocale
+                    unifiedLanguageManager.updateFromUtterance(sessionLocale)
                 }
                 val isOnline = speechRecognitionManager.refreshConnectivity()
                 val hasOfflineWhisper = whisperModelManager.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1)
@@ -479,6 +490,7 @@ class AssistantSessionStateMachine(
                 // Keep state out of LISTENING until audio capture actually starts.
                 val wavFile = File(cacheDirProvider(), "assistive_turn_pcm16.wav")
                 val listenTurnStartMs = System.currentTimeMillis()
+                var delayCueJob: Job? = null
                 val sttRes = speechRecognitionManager.recognizeSingleUtterance(
                     locale = sessionLocale,
                     outputWavFile = wavFile,
@@ -487,10 +499,27 @@ class AssistantSessionStateMachine(
                         _state.value = AssistantSessionState.LISTENING
                         _statusText.value = LocalizedAssistiveMessages.listening(sessionLocale)
                     },
+                    onProcessingStarted = {
+                        runCatching { Log.d(TAG, "End-of-speech captured; processing speech (fallback=${sessionLocale.tag})") }
+                        _state.value = AssistantSessionState.PROCESSING
+                        _statusText.value = LocalizedAssistiveMessages.processingDelayed(sessionLocale)
+                        delayCueJob?.cancel()
+                        delayCueJob = scope.launch {
+                            delay(2_200L)
+                            if (_state.value == AssistantSessionState.PROCESSING) {
+                                audioArbitrator.announce(
+                                    AudioPriority.GENERAL_FEEDBACK,
+                                    LocalizedAssistiveMessages.processingDelayed(sessionLocale),
+                                    sessionLocale
+                                )
+                            }
+                        }
+                    },
                     autoDetectLanguage = autoDetect
                 )
 
                 if (sttRes.isFailure) {
+                    delayCueJob?.cancel()
                     val err = sttRes.exceptionOrNull()
                     if (err is InterruptedException) {
                         _state.value = AssistantSessionState.STOPPED
@@ -546,25 +575,28 @@ class AssistantSessionStateMachine(
                 }
                 sessionLocale = activeLocale
                 _lastDetectedLocale.value = activeLocale
+                unifiedLanguageManager.updateFromUtterance(activeLocale)
 
                 runCatching {
                     Log.d(
                         TAG,
-                        "Recognized [${recognized.providerLabel}] detected=${recognized.detectedLanguageCode} effective=${activeLocale.tag} conf=${recognized.detectionConfidence} latency=${recognized.recognitionLatencyMs}ms: \"${recognized.transcript}\""
+                        "Recognized [${recognized.providerLabel}] detected=${recognized.detectedLanguageCode} effective=${activeLocale.tag} conf=${recognized.detectionConfidence} latency=${recognized.recognitionLatencyMs}ms len=${recognized.transcript.length}"
                     )
                 }
                 _lastTranscript.value = recognized.transcript
                 _state.value = AssistantSessionState.PROCESSING
                 _statusText.value = LocalizedAssistiveMessages.processingDelayed(activeLocale)
 
-                val delayCueJob = scope.launch {
-                    delay(2_600L)
-                    if (_state.value == AssistantSessionState.PROCESSING) {
-                        audioArbitrator.announce(
-                            AudioPriority.GENERAL_FEEDBACK,
-                            LocalizedAssistiveMessages.processingDelayed(activeLocale),
-                            activeLocale
-                        )
+                if (delayCueJob == null || delayCueJob?.isActive != true) {
+                    delayCueJob = scope.launch {
+                        delay(2_400L)
+                        if (_state.value == AssistantSessionState.PROCESSING) {
+                            audioArbitrator.announce(
+                                AudioPriority.GENERAL_FEEDBACK,
+                                LocalizedAssistiveMessages.processingDelayed(activeLocale),
+                                activeLocale
+                            )
+                        }
                     }
                 }
 
@@ -591,7 +623,7 @@ class AssistantSessionStateMachine(
                 var isRepeatableContent = true
                 val reply: String? = when (intent) {
                     is VoiceCommandIntent.StopListening -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         accessibleReadingController?.stop()
                         isRepeatableContent = false
                         val bye = LocalizedAssistiveMessages.stopped(activeLocale)
@@ -602,7 +634,7 @@ class AssistantSessionStateMachine(
                         return
                     }
                     is VoiceCommandIntent.StopSpeaking -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         accessibleReadingController?.stop()
                         audioArbitrator.interruptAndClear()
                         _state.value = AssistantSessionState.STOPPED
@@ -610,7 +642,7 @@ class AssistantSessionStateMachine(
                         return
                     }
                     is VoiceCommandIntent.PauseReading -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         accessibleReadingController?.pause()
                         isRepeatableContent = false
                         when (activeLocale) {
@@ -620,28 +652,28 @@ class AssistantSessionStateMachine(
                         }
                     }
                     is VoiceCommandIntent.ContinueReading -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         isRepeatableContent = false
                         _state.value = AssistantSessionState.SPEAKING
                         accessibleReadingController?.continueReading(activeLocale)
                         null
                     }
                     is VoiceCommandIntent.RepeatReading -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         isRepeatableContent = false
                         _state.value = AssistantSessionState.SPEAKING
                         accessibleReadingController?.repeatDocument(activeLocale)
                         null
                     }
                     is VoiceCommandIntent.RepeatLastResponse -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         isRepeatableContent = false
                         _state.value = AssistantSessionState.SPEAKING
                         audioArbitrator.repeatLastResponseAndAwait(activeLocale)
                         null
                     }
                     is VoiceCommandIntent.EmergencyHelp -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         isRepeatableContent = false
                         val hasConsent = emergencySettingsRepository?.preferences?.value?.autoEmergencyConsentGranted == true
                         if (hasConsent) {
@@ -667,7 +699,7 @@ class AssistantSessionStateMachine(
                         }
                     }
                     is VoiceCommandIntent.ConfirmEmergency -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         isRepeatableContent = false
                         if (_pendingEmergencyConfirmation.value) {
                             _pendingEmergencyConfirmation.value = false
@@ -680,7 +712,7 @@ class AssistantSessionStateMachine(
                         }
                     }
                     is VoiceCommandIntent.CancelEmergency -> {
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         isRepeatableContent = false
                         _pendingEmergencyConfirmation.value = false
                         LocalizedAssistiveMessages.emergencyCancelled(activeLocale)
@@ -689,6 +721,7 @@ class AssistantSessionStateMachine(
                         ttsPreferencesRepository.setPreferredLocale(intent.targetLocale)
                         sessionLocale = intent.targetLocale
                         _lastDetectedLocale.value = intent.targetLocale
+                        unifiedLanguageManager.updateFromUtterance(intent.targetLocale)
                         LocalizedAssistiveMessages.assistantReady(intent.targetLocale)
                     }
                     is VoiceCommandIntent.DescribeSurroundings -> {
@@ -732,7 +765,7 @@ class AssistantSessionStateMachine(
                             val ocrDoc = ocrRes.ocrResult
                             val reader = accessibleReadingController
                             if (ocrDoc != null && reader != null) {
-                                delayCueJob.cancel()
+                                delayCueJob?.cancel()
                                 _lastResponseText.value = ocrRes.spokenText
                                 _statusText.value = ocrRes.spokenText
                                 _state.value = AssistantSessionState.SPEAKING
@@ -768,7 +801,7 @@ class AssistantSessionStateMachine(
                     }
                     is VoiceCommandIntent.NavigateHome -> {
                         isRepeatableContent = false
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         val outcome = if (!isOnline) {
                             NavigationLaunchOutcome.OfflineRequired
                         } else {
@@ -792,7 +825,7 @@ class AssistantSessionStateMachine(
                     }
                     is VoiceCommandIntent.NavigateToDestination -> {
                         isRepeatableContent = false
-                        delayCueJob.cancel()
+                        delayCueJob?.cancel()
                         val outcome = if (!isOnline) {
                             NavigationLaunchOutcome.OfflineRequired
                         } else {
@@ -883,7 +916,7 @@ class AssistantSessionStateMachine(
                     }
                 }
 
-                delayCueJob.cancel()
+                delayCueJob?.cancel()
 
                 if (!reply.isNullOrBlank() && intent !is VoiceCommandIntent.EmergencyHelp) {
                     _lastResponseText.value = reply

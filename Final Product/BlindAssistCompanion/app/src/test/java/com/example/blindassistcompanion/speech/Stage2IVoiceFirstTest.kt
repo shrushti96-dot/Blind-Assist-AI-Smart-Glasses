@@ -349,6 +349,7 @@ class Stage2IVoiceFirstTest {
             locale: SupportedTtsLocale,
             outputWavFile: File,
             onCaptureStarted: () -> Unit,
+            onProcessingStarted: () -> Unit,
             autoDetectLanguage: Boolean
         ): Result<HybridSpeechResult> {
             onCaptureStarted()
