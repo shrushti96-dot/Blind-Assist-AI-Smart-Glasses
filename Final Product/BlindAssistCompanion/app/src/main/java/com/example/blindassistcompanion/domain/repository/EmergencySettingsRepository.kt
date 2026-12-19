@@ -5,7 +5,8 @@ import kotlinx.coroutines.flow.StateFlow
 data class EmergencyPreferences(
     val autoEmergencyConsentGranted: Boolean = false,
     val primaryContactUuid: String? = null,
-    val countdownSeconds: Int = 5
+    val countdownSeconds: Int = 5,
+    val dryRunMode: Boolean = false
 )
 
 interface EmergencySettingsRepository {
@@ -14,4 +15,5 @@ interface EmergencySettingsRepository {
     fun setAutoEmergencyConsent(granted: Boolean)
     fun setPrimaryContactUuid(uuid: String?)
     fun setCountdownSeconds(seconds: Int)
+    fun setDryRunMode(enabled: Boolean) {}
 }

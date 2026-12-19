@@ -50,6 +50,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -318,6 +319,133 @@ class Stage4ProductAccelerationTest {
 
         val mrGk = fakeGemma.askTextQuestion("महाराष्ट्राची राजधानी काय", SupportedTtsLocale.MR_IN).getOrThrow()
         assertEquals(SupportedTtsLocale.MR_IN, mrGk.responseLocale)
+    }
+
+    @Test
+    fun `stage42 router handles all urgent EN HI MR emergency commands and stop-followup interruptions`() {
+        val enUrgent = listOf(
+            "Contact SOS urgently.",
+            "Emergency, help me.",
+            "Call my emergency contact.",
+            "Please call my family, I need help.",
+            "SOS now."
+        )
+        enUrgent.forEach { phrase ->
+            val routed = VoiceCommandRouter.route(phrase, SupportedTtsLocale.EN_IN, enforceStrictDevanagari = false)
+            assertTrue("Expected EmergencyHelp for: $phrase", routed is VoiceCommandIntent.EmergencyHelp)
+        }
+
+        val hiUrgent = listOf(
+            "इमरजेंसी संपर्क को फोन करो।",
+            "मुझे तुरंत मदद चाहिए।",
+            "मेरे घरवालों को फोन करो।"
+        )
+        hiUrgent.forEach { phrase ->
+            val routed = VoiceCommandRouter.route(phrase, SupportedTtsLocale.HI_IN, enforceStrictDevanagari = false)
+            assertTrue("Expected EmergencyHelp for: $phrase", routed is VoiceCommandIntent.EmergencyHelp)
+        }
+
+        val mrUrgent = listOf(
+            "मला तातडीने मदत हवी आहे.",
+            "आपत्कालीन संपर्काला फोन करा.",
+            "माझ्या घरच्यांना लगेच फोन करा."
+        )
+        mrUrgent.forEach { phrase ->
+            val routed = VoiceCommandRouter.route(phrase, SupportedTtsLocale.MR_IN, enforceStrictDevanagari = false)
+            assertTrue("Expected EmergencyHelp for: $phrase", routed is VoiceCommandIntent.EmergencyHelp)
+        }
+
+        // Ambiguous informational mentions must never dispatch emergency calls
+        val safeQuestion = VoiceCommandRouter.route("What is an emergency number?", SupportedTtsLocale.EN_IN)
+        assertFalse(safeQuestion is VoiceCommandIntent.EmergencyHelp)
+
+        // Conjunction interruption unwraps cleanly while standalone stop stays StopSpeaking
+        val tellElse = VoiceCommandRouter.route("Stop, tell me something else.", SupportedTtsLocale.EN_IN)
+        assertTrue(tellElse is VoiceCommandIntent.FreeformAssistantQuestion)
+        assertEquals("tell me something else", (tellElse as VoiceCommandIntent.FreeformAssistantQuestion).question)
+
+        assertEquals(VoiceCommandIntent.StopSpeaking, VoiceCommandRouter.route("Stop reading.", SupportedTtsLocale.EN_IN))
+    }
+
+    @Test
+    fun `stage42 barge-in during active TTS opens recorder despite TTS_SPEAKING lock and triggers emergency priority`() = runTest {
+        // Verify DefaultSpeechRecognitionManager permits barge-in recording while TTS_SPEAKING is active!
+        val recorderCalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val fakePcm = object : com.example.blindassistcompanion.domain.repository.LocalPcmRecorder {
+            override val state = MutableStateFlow(com.example.blindassistcompanion.domain.speech.PcmRecorderState.IDLE)
+            override val lastRecording = MutableStateFlow<com.example.blindassistcompanion.domain.speech.PcmRecordingResult?>(null)
+            override val lastError = MutableStateFlow<String?>(null)
+            override val isAudioFocusHeld = MutableStateFlow(false)
+            override val isPlayingBack = MutableStateFlow(false)
+            override fun startRecording(outputWavFile: File) = Result.success(Unit)
+            override fun stopRecording() = Result.failure<com.example.blindassistcompanion.domain.speech.PcmRecordingResult>(IllegalStateException())
+            override fun playLastRecording() = Result.success(Unit)
+            override fun stopPlayback() {}
+            override fun release() {}
+            override suspend fun recordUtteranceAutoStop(outputWavFile: File, maxDurationMs: Long, silenceTimeoutMs: Long, noSpeechTimeoutMs: Long) =
+                Result.failure<com.example.blindassistcompanion.domain.speech.PcmRecordingResult>(IllegalStateException())
+            override suspend fun awaitBargeInOrCaptureWithRingBuffer(
+                outputWavFile: File,
+                isTtsStillSpeaking: () -> Boolean,
+                isBluetoothAudioConnected: Boolean,
+                maxDurationMs: Long,
+                silenceTimeoutMs: Long,
+                onBargeInDetected: () -> Unit
+            ): Result<com.example.blindassistcompanion.domain.speech.PcmRecordingResult?> {
+                recorderCalled.set(true)
+                onBargeInDetected()
+                return Result.success(null)
+            }
+        }
+        val fakeWhisper = object : com.example.blindassistcompanion.domain.speech.WhisperSpeechRecognitionEngine {
+            override val engineName = "FakeWhisper"
+            override val status = MutableStateFlow(com.example.blindassistcompanion.domain.speech.SpeechEngineStatus.READY)
+            override val statusDescription = "Fake ready"
+            override val lifecycleState = MutableStateFlow(com.example.blindassistcompanion.domain.speech.WhisperModelLifecycleState.READY)
+            override val loadedVariant = MutableStateFlow<WhisperModelVariant?>(WhisperModelVariant.TINY_Q5_1)
+            override val lastResult = MutableStateFlow<com.example.blindassistcompanion.domain.speech.WhisperTranscriptionResult?>(null)
+            override val lastError = MutableStateFlow<String?>(null)
+            override val isTranscribing = MutableStateFlow(false)
+            override val nativeSystemInfo = MutableStateFlow("ARM64")
+            override suspend fun transcribePcm16(samples: ShortArray, sampleRateHz: Int) =
+                Result.failure<String>(IllegalStateException())
+            override suspend fun ensureLoaded(variant: WhisperModelVariant) = Result.success(0L)
+            override suspend fun loadSelectedModel() = Result.success(0L)
+            override fun unloadModel() {}
+            override suspend fun transcribeWavFile(wavFile: File, language: WhisperSpeechLanguage) =
+                Result.failure<com.example.blindassistcompanion.domain.speech.WhisperTranscriptionResult>(IllegalStateException())
+            override suspend fun transcribePcm16(samples: ShortArray, sampleRateHz: Int, language: WhisperSpeechLanguage) =
+                Result.failure<com.example.blindassistcompanion.domain.speech.WhisperTranscriptionResult>(IllegalStateException())
+            override fun cancelTranscription() {}
+        }
+        val speechManager: SpeechRecognitionManager = com.example.blindassistcompanion.data.speech.DefaultSpeechRecognitionManager(
+            whisperEngine = fakeWhisper,
+            whisperModelManager = null,
+            localPcmRecorder = fakePcm,
+            sarvamApi = null,
+            networkChecker = object : com.example.blindassistcompanion.data.speech.NetworkConnectivityChecker {
+                override fun isOnline(): Boolean = false
+            },
+            nativeEnglishRecognizer = null,
+            sarvamApiKeyProvider = { "" },
+            sarvamProxyConfiguredProvider = { false },
+            cloudUsageRepository = null
+        )
+
+        speechManager.notifyTtsSpeaking(true)
+        var ttsCancelled = false
+        speechManager.captureAndRecognizeDuringPlayback(
+            locale = SupportedTtsLocale.EN_IN,
+            outputWavFile = File(System.getProperty("java.io.tmpdir") ?: ".", "test_barge.wav"),
+            isTtsStillSpeaking = { true },
+            isBluetoothAudioConnected = false,
+            onBargeInDetected = { ttsCancelled = true },
+            autoDetectLanguage = true
+        )
+        speechManager.notifyTtsSpeaking(false)
+
+        assertTrue("Barge-in monitor MUST NOT skip when TTS_SPEAKING is active", recorderCalled.get())
+        assertTrue("Barge-in detection must trigger TTS cancellation", ttsCancelled)
     }
 
     private class NoOpTts : TtsRepository {

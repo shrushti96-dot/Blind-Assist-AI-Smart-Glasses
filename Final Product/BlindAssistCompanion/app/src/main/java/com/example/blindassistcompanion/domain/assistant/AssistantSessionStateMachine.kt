@@ -443,12 +443,31 @@ class AssistantSessionStateMachine(
             _state.value = AssistantSessionState.SPEAKING
             val ocr = result.ocrResult
             val reader = accessibleReadingController
-            if (ocr != null && reader != null) {
-                reader.readDocument(ocr, result.preferredSpeechLocale)
-            } else {
-                audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, result.spokenText, result.preferredSpeechLocale)
+            val bargeUtterance = speakAndMonitorBargeIn(
+                activeLocale = locale,
+                autoDetect = ttsPreferencesRepository.preferences.value.autoDetectLanguage,
+                onCancelSpeak = { reader?.stop() }
+            ) {
+                if (ocr != null && reader != null) {
+                    reader.readDocument(ocr, result.preferredSpeechLocale)
+                } else {
+                    audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, result.spokenText, result.preferredSpeechLocale)
+                }
             }
-            _state.value = AssistantSessionState.READY
+            if (bargeUtterance != null) {
+                val bargedIntent = VoiceCommandRouter.route(
+                    transcript = bargeUtterance.transcript,
+                    selectedLocale = SupportedTtsLocale.fromTag(bargeUtterance.localeTag),
+                    pendingEmergencyConfirmation = _pendingEmergencyConfirmation.value
+                )
+                if (bargedIntent is VoiceCommandIntent.StopSpeaking || bargedIntent is VoiceCommandIntent.StopListening) {
+                    _state.value = AssistantSessionState.STOPPED
+                } else {
+                    _state.value = AssistantSessionState.READY
+                }
+            } else {
+                _state.value = AssistantSessionState.READY
+            }
         }
     }
 
@@ -512,46 +531,71 @@ class AssistantSessionStateMachine(
                     pendingRecognizedUtterance = null
                     Result.success(next)
                 } else {
-                    // Speak short activation prompt strictly before opening mic so TTS is never recorded as user speech.
+                    // Speak activation prompt while monitoring for immediate user barge-in when continuous mode is enabled.
                     if (!isFollowUp) {
                         _state.value = AssistantSessionState.SPEAKING
                         val greeting = LocalizedAssistiveMessages.activationGreeting(sessionLocale)
                         _statusText.value = greeting
-                        audioArbitrator.announceAndAwait(
-                            AudioPriority.GENERAL_FEEDBACK,
-                            greeting,
-                            sessionLocale,
-                            HapticCue.LISTENING_START
-                        )
-                        delay(180L)
+                        if (keepGoing) {
+                            pendingRecognizedUtterance = speakAndMonitorBargeIn(
+                                activeLocale = sessionLocale,
+                                autoDetect = autoDetect
+                            ) {
+                                audioArbitrator.announceAndAwait(
+                                    AudioPriority.GENERAL_FEEDBACK,
+                                    greeting,
+                                    sessionLocale,
+                                    HapticCue.LISTENING_START
+                                )
+                            }
+                        } else {
+                            audioArbitrator.announceAndAwait(
+                                AudioPriority.GENERAL_FEEDBACK,
+                                greeting,
+                                sessionLocale,
+                                HapticCue.LISTENING_START
+                            )
+                        }
+                        if (pendingRecognizedUtterance == null) {
+                            delay(120L)
+                        }
                     }
 
-                    speechRecognitionManager.recognizeSingleUtterance(
-                        locale = sessionLocale,
-                        outputWavFile = wavFile,
-                        onCaptureStarted = {
-                            runCatching { Log.d(TAG, "Microphone capture confirmed started (fallback=${sessionLocale.tag})") }
-                            _state.value = AssistantSessionState.LISTENING
-                            _statusText.value = LocalizedAssistiveMessages.listening(sessionLocale)
-                        },
-                        onProcessingStarted = {
-                            runCatching { Log.d(TAG, "End-of-speech captured; processing speech (fallback=${sessionLocale.tag})") }
-                            _state.value = AssistantSessionState.PROCESSING
-                            _statusText.value = LocalizedAssistiveMessages.processingDelayed(sessionLocale)
-                            delayCueJob?.cancel()
-                            delayCueJob = scope.launch {
-                                delay(2_200L)
-                                if (_state.value == AssistantSessionState.PROCESSING) {
-                                    audioArbitrator.announce(
-                                        AudioPriority.GENERAL_FEEDBACK,
-                                        LocalizedAssistiveMessages.processingDelayed(sessionLocale),
-                                        sessionLocale
-                                    )
+                    if (pendingRecognizedUtterance != null) {
+                        val barged = pendingRecognizedUtterance!!
+                        pendingRecognizedUtterance = null
+                        Result.success(barged)
+                    } else {
+                        runCatching {
+                            Log.d("NeuroEdgeBargeTrace", "LISTENING_RESUMED t=${System.nanoTime() / 1_000_000L} locale=${sessionLocale.tag}")
+                        }
+                        speechRecognitionManager.recognizeSingleUtterance(
+                            locale = sessionLocale,
+                            outputWavFile = wavFile,
+                            onCaptureStarted = {
+                                runCatching { Log.d(TAG, "Microphone capture confirmed started (fallback=${sessionLocale.tag})") }
+                                _state.value = AssistantSessionState.LISTENING
+                                _statusText.value = LocalizedAssistiveMessages.listening(sessionLocale)
+                            },
+                            onProcessingStarted = {
+                                runCatching { Log.d(TAG, "End-of-speech captured; processing speech (fallback=${sessionLocale.tag})") }
+                                _state.value = AssistantSessionState.PROCESSING
+                                _statusText.value = LocalizedAssistiveMessages.processingDelayed(sessionLocale)
+                                delayCueJob?.cancel()
+                                delayCueJob = scope.launch {
+                                    delay(2_200L)
+                                    if (_state.value == AssistantSessionState.PROCESSING) {
+                                        audioArbitrator.announce(
+                                            AudioPriority.GENERAL_FEEDBACK,
+                                            LocalizedAssistiveMessages.processingDelayed(sessionLocale),
+                                            sessionLocale
+                                        )
+                                    }
                                 }
-                            }
-                        },
-                        autoDetectLanguage = autoDetect
-                    )
+                            },
+                            autoDetectLanguage = autoDetect
+                        )
+                    }
                 }
 
                 if (sttRes.isFailure) {
@@ -711,17 +755,28 @@ class AssistantSessionStateMachine(
                     is VoiceCommandIntent.EmergencyHelp -> {
                         delayCueJob?.cancel()
                         isRepeatableContent = false
-                        val hasConsent = emergencySettingsRepository?.preferences?.value?.autoEmergencyConsentGranted == true
+                        val prefsSnapshot = emergencySettingsRepository?.preferences?.value
+                        val hasConsent = prefsSnapshot?.autoEmergencyConsentGranted == true ||
+                            prefsSnapshot?.dryRunMode == true
+                        runCatching {
+                            Log.d("NeuroEdgeBargeTrace", "INTENT_DETECTED t=${System.nanoTime() / 1_000_000L} intent=EMERGENCY_HELP consent=$hasConsent")
+                        }
                         if (hasConsent) {
                             continueSession = false
+                            runCatching {
+                                Log.d("NeuroEdgeBargeTrace", "EMERGENCY_PRIORITY_ACCEPTED t=${System.nanoTime() / 1_000_000L}")
+                            }
                             val autoMsg = when (activeLocale) {
-                                SupportedTtsLocale.EN_IN -> "Opening automated emergency countdown."
-                                SupportedTtsLocale.HI_IN -> "आपातकालीन एसओएस काउंटडाउन शुरू हो रहा है।"
-                                SupportedTtsLocale.MR_IN -> "आपत्कालीन एसओएस काउंटडाऊन सुरू होत आहे."
+                                SupportedTtsLocale.EN_IN -> "Emergency priority activated. Starting SOS alert."
+                                SupportedTtsLocale.HI_IN -> "आपातकालीन एसओएस तुरंत शुरू हो रहा है।"
+                                SupportedTtsLocale.MR_IN -> "आपत्कालीन एसओएस तातडीने सुरू होत आहे."
                             }
                             _state.value = AssistantSessionState.SPEAKING
                             _statusText.value = autoMsg
                             audioArbitrator.announceAndAwait(AudioPriority.EMERGENCY, autoMsg, activeLocale, HapticCue.URGENT_WARNING)
+                            runCatching {
+                                Log.d("NeuroEdgeBargeTrace", "SOS_DISPATCH_STARTED t=${System.nanoTime() / 1_000_000L}")
+                            }
                             onRequestConfirmSos()
                             null
                         } else {
@@ -731,7 +786,7 @@ class AssistantSessionStateMachine(
                             _statusText.value = prompt
                             _lastResponseText.value = prompt
                             audioArbitrator.announceAndAwait(AudioPriority.EMERGENCY, prompt, activeLocale, HapticCue.URGENT_WARNING)
-                            prompt
+                            null
                         }
                     }
                     is VoiceCommandIntent.ConfirmEmergency -> {
@@ -807,28 +862,13 @@ class AssistantSessionStateMachine(
                                 _statusText.value = ocrRes.spokenText
                                 _state.value = AssistantSessionState.SPEAKING
                                 if (continueSession && _conversationMode.value) {
-                                    val readerJob = scope.launch {
+                                    pendingRecognizedUtterance = speakAndMonitorBargeIn(
+                                        activeLocale = activeLocale,
+                                        autoDetect = autoDetect,
+                                        onCancelSpeak = { reader.stop() }
+                                    ) {
                                         reader.readDocument(ocrDoc, ocrRes.preferredSpeechLocale)
                                     }
-                                    val bargeRes = speechRecognitionManager.captureAndRecognizeDuringPlayback(
-                                        locale = activeLocale,
-                                        outputWavFile = File(cacheDirProvider(), "assistive_bargein_pcm16.wav"),
-                                        isTtsStillSpeaking = { readerJob.isActive },
-                                        isBluetoothAudioConnected = audioArbitrator.isBluetoothAudioConnected.value,
-                                        onBargeInDetected = {
-                                            reader.stop()
-                                            audioArbitrator.interruptAndClear()
-                                            _state.value = AssistantSessionState.LISTENING
-                                            _statusText.value = LocalizedAssistiveMessages.listening(activeLocale)
-                                        },
-                                        onProcessingStarted = {
-                                            _state.value = AssistantSessionState.PROCESSING
-                                            _statusText.value = LocalizedAssistiveMessages.processingDelayed(activeLocale)
-                                        },
-                                        autoDetectLanguage = autoDetect
-                                    )
-                                    readerJob.join()
-                                    pendingRecognizedUtterance = bargeRes.getOrNull()
                                 } else {
                                     reader.readDocument(ocrDoc, ocrRes.preferredSpeechLocale)
                                 }
@@ -1034,32 +1074,17 @@ class AssistantSessionStateMachine(
                         audioArbitrator.setRepeatableResponse(reply, responseSpeechLocale)
                     }
                     _state.value = AssistantSessionState.SPEAKING
-                    if (continueSession && _conversationMode.value && isRepeatableContent && reply.length >= 24) {
-                        val ttsJob = scope.launch {
+                    if (continueSession && _conversationMode.value) {
+                        pendingRecognizedUtterance = speakAndMonitorBargeIn(
+                            activeLocale = activeLocale,
+                            autoDetect = autoDetect
+                        ) {
                             audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, reply, responseSpeechLocale)
                         }
-                        val bargeRes = speechRecognitionManager.captureAndRecognizeDuringPlayback(
-                            locale = activeLocale,
-                            outputWavFile = File(cacheDirProvider(), "assistive_bargein_pcm16.wav"),
-                            isTtsStillSpeaking = { ttsJob.isActive },
-                            isBluetoothAudioConnected = audioArbitrator.isBluetoothAudioConnected.value,
-                            onBargeInDetected = {
-                                audioArbitrator.interruptAndClear()
-                                _state.value = AssistantSessionState.LISTENING
-                                _statusText.value = LocalizedAssistiveMessages.listening(activeLocale)
-                            },
-                            onProcessingStarted = {
-                                _state.value = AssistantSessionState.PROCESSING
-                                _statusText.value = LocalizedAssistiveMessages.processingDelayed(activeLocale)
-                            },
-                            autoDetectLanguage = autoDetect
-                        )
-                        ttsJob.join()
-                        pendingRecognizedUtterance = bargeRes.getOrNull()
-                        if (pendingRecognizedUtterance == null) delay(160L)
+                        if (pendingRecognizedUtterance == null) delay(120L)
                     } else {
                         audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, reply, responseSpeechLocale)
-                        delay(180L)
+                        delay(150L)
                     }
                 }
 
@@ -1080,6 +1105,40 @@ class AssistantSessionStateMachine(
             speechRecognitionManager.stopActiveRecognition()
             bluetoothControlHandler?.stopAssistiveMediaSession()
         }
+    }
+
+    private suspend fun speakAndMonitorBargeIn(
+        activeLocale: SupportedTtsLocale,
+        autoDetect: Boolean,
+        onCancelSpeak: () -> Unit = {},
+        speakBlock: suspend () -> Unit
+    ): HybridSpeechResult? {
+        val ttsJob = scope.launch { speakBlock() }
+        val bargeRes = try {
+            speechRecognitionManager.captureAndRecognizeDuringPlayback(
+                locale = activeLocale,
+                outputWavFile = File(cacheDirProvider(), "assistive_bargein_pcm16.wav"),
+                isTtsStillSpeaking = { ttsJob.isActive },
+                isBluetoothAudioConnected = audioArbitrator.isBluetoothAudioConnected.value,
+                onBargeInDetected = {
+                    onCancelSpeak()
+                    audioArbitrator.interruptAndClear()
+                    ttsJob.cancel()
+                    _state.value = AssistantSessionState.LISTENING
+                    _statusText.value = LocalizedAssistiveMessages.listening(activeLocale)
+                },
+                onProcessingStarted = {
+                    _state.value = AssistantSessionState.PROCESSING
+                    _statusText.value = LocalizedAssistiveMessages.processingDelayed(activeLocale)
+                },
+                autoDetectLanguage = autoDetect
+            )
+        } catch (t: Throwable) {
+            ttsJob.cancel()
+            throw t
+        }
+        ttsJob.join()
+        return bargeRes.getOrNull()
     }
 
     private fun isVisualCameraQuestion(question: String, hadRecentVisualTurn: Boolean): Boolean {

@@ -50,6 +50,8 @@ class AndroidTtsRepositoryImpl @Inject constructor(
     @Volatile
     private var initDeferred = CompletableDeferred<Boolean>()
     private val utteranceWaiters = ConcurrentHashMap<String, CancellableContinuation<Unit>>()
+    @Volatile
+    private var interruptedByStop = false
 
     private val _offlineAvailability = MutableStateFlow<Map<String, OfflineVoiceAvailability>>(emptyMap())
     val offlineAvailability: StateFlow<Map<String, OfflineVoiceAvailability>> = _offlineAvailability.asStateFlow()
@@ -71,6 +73,11 @@ class AndroidTtsRepositoryImpl @Inject constructor(
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
+                    utteranceId?.let { utteranceWaiters.remove(it)?.resume(Unit) }
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    if (interrupted) interruptedByStop = true
                     utteranceId?.let { utteranceWaiters.remove(it)?.resume(Unit) }
                 }
 
@@ -133,6 +140,7 @@ class AndroidTtsRepositoryImpl @Inject constructor(
             }
         }
         tts ?: return
+        interruptedByStop = false
         val utteranceId = "tts_await_${System.nanoTime()}"
         val awaitTimeoutMs = maxOf(6_000L, minOf(20_000L, text.length * 140L))
         withTimeoutOrNull(awaitTimeoutMs) {
@@ -146,8 +154,10 @@ class AndroidTtsRepositoryImpl @Inject constructor(
                 }
             }
         }
-        // Acoustic settle buffer so trailing speaker echo does not enter the mic.
-        delay(180L)
+        // Acoustic settle buffer ONLY after normal natural completion; barge-in interrupts must return at once.
+        if (!interruptedByStop) {
+            delay(160L)
+        }
     }
 
     private fun enqueueUtterance(text: String, localeTag: String, utteranceId: String): Boolean {
@@ -181,6 +191,7 @@ class AndroidTtsRepositoryImpl @Inject constructor(
     }
 
     override fun stop() {
+        interruptedByStop = true
         utteranceWaiters.keys.forEach { key ->
             utteranceWaiters.remove(key)?.resume(Unit)
         }

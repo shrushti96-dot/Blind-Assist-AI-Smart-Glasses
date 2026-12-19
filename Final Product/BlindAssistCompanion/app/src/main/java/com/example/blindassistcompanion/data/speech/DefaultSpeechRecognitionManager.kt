@@ -299,8 +299,13 @@ class DefaultSpeechRecognitionManager(
         autoDetectLanguage: Boolean
     ): Result<HybridSpeechResult?> = withContext(Dispatchers.IO) {
         val recorder = localPcmRecorder ?: return@withContext Result.success(null)
-        val lock = acquireMicForPcmRecorder()
-        if (lock.isFailure) return@withContext Result.success(null)
+        val lock = acquireMicForBargeInDuringTts()
+        if (lock.isFailure) {
+            runCatching {
+                Log.w("NeuroEdgeBargeTrace", "BARGE_IN_SKIPPED_LOCK owner=${_activeMicOwner.value.label} reason=${lock.exceptionOrNull()?.message}")
+            }
+            return@withContext Result.success(null)
+        }
 
         val captureRes = try {
             recorder.awaitBargeInOrCaptureWithRingBuffer(
@@ -317,6 +322,7 @@ class DefaultSpeechRecognitionManager(
             return@withContext Result.failure(captureRes.exceptionOrNull() ?: IllegalStateException("Barge-in capture error"))
         }
         val recording = captureRes.getOrNull() ?: return@withContext Result.success(null)
+        val sttStartMonoMs = System.nanoTime() / 1_000_000L
         val recognized = processRecordedWav(
             outputWavFile = outputWavFile,
             recordingDurationMs = recording.durationMs,
@@ -325,6 +331,15 @@ class DefaultSpeechRecognitionManager(
             autoDetectLanguage = autoDetectLanguage,
             onProcessingStarted = onProcessingStarted
         )
+        recognized.onSuccess { res ->
+            val nowMono = System.nanoTime() / 1_000_000L
+            runCatching {
+                Log.d(
+                    "NeuroEdgeBargeTrace",
+                    "STT_COMPLETED t=$nowMono dt=${nowMono - sttStartMonoMs}ms provider=${res.providerLabel} LANGUAGE_DETECTED=${res.localeTag}"
+                )
+            }
+        }
         recognized.map { it }
     }
 
@@ -614,6 +629,21 @@ class DefaultSpeechRecognitionManager(
 
     override fun acquireMicForPcmRecorder(): Result<Unit> = synchronized(micLock) {
         acquireInternal(ActiveMicOwner.LOCAL_PCM_RECORDER)
+    }
+
+    private fun acquireMicForBargeInDuringTts(): Result<Unit> = synchronized(micLock) {
+        val current = _activeMicOwner.value
+        if (current == ActiveMicOwner.NONE ||
+            current == ActiveMicOwner.TTS_SPEAKING ||
+            current == ActiveMicOwner.LOCAL_PCM_RECORDER
+        ) {
+            _activeMicOwner.value = ActiveMicOwner.LOCAL_PCM_RECORDER
+            Result.success(Unit)
+        } else {
+            Result.failure(
+                IllegalStateException("Microphone busy (${current.label}); cannot start barge-in monitor.")
+            )
+        }
     }
 
     override fun releasePcmRecorder() = synchronized(micLock) {

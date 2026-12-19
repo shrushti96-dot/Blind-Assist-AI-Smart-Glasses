@@ -134,7 +134,7 @@ class SosViewModel private constructor(
     private val _deliveryState = MutableStateFlow(SosDeliveryState.IDLE)
     val deliveryState: StateFlow<SosDeliveryState> = _deliveryState.asStateFlow()
 
-    private val _isDryRunMode = MutableStateFlow(false)
+    private val _isDryRunMode = MutableStateFlow(emergencySettingsRepository?.preferences?.value?.dryRunMode ?: false)
     val isDryRunMode: StateFlow<Boolean> = _isDryRunMode.asStateFlow()
 
     private val _dryRunSummary = MutableStateFlow<String?>(null)
@@ -153,6 +153,7 @@ class SosViewModel private constructor(
 
     fun setDryRunMode(enabled: Boolean) {
         _isDryRunMode.value = enabled
+        emergencySettingsRepository?.setDryRunMode(enabled)
         if (!enabled) {
             _dryRunSummary.value = null
         }

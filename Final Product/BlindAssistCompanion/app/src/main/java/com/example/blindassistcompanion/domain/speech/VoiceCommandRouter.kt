@@ -148,7 +148,9 @@ object VoiceCommandRouter {
             )
         }
 
-        val normalized = normalize(trimmed)
+        val rawNormalized = normalize(trimmed)
+        val normalized = unwrapInterruptionLead(rawNormalized)
+        val unwrappedQuestion = unwrapTrimmedQuestion(trimmed, rawNormalized, normalized)
 
         // 1. Cancel emergency & stop speaking/listening first (highest safety priority)
         if (matchesAny(
@@ -193,15 +195,6 @@ object VoiceCommandRouter {
 
         if (matchesAny(
                 normalized,
-                "stop speaking", "stop reading", "be quiet", "mute", "shut up", "stop talking", "stop audio",
-                "बोलना बंद", "पढ़ना बंद", "चुप", "रुकें", "आवाज बंद", "थांबा", "बोलणे थांबवा", "वाचणे थांबवा", "awaz band"
-            )
-        ) {
-            return VoiceCommandIntent.StopSpeaking
-        }
-
-        if (matchesAny(
-                normalized,
                 "stop listening", "stop assistant", "exit assistant", "close assistant",
                 "cancel listening", "cancel mic", "stop mic", "goodbye", "bye neuro", "cancel",
                 "सुनना बंद", "असिस्टेंट बंद", "माइक बंद", "ऐकणे थांबवा", "असिस्टंट थांबवा"
@@ -210,13 +203,28 @@ object VoiceCommandRouter {
             return VoiceCommandIntent.StopListening
         }
 
-        // 2. Emergency SOS intent (only if unambiguous and NOT negated)
-        val hasEmergencyPhrase = matchesAny(
+        if (normalized == "stop" || normalized == "रुको" || normalized == "थांब" || matchesAny(
+                normalized,
+                "stop speaking", "stop reading", "be quiet", "mute", "shut up", "stop talking", "stop audio",
+                "बोलना बंद", "पढ़ना बंद", "चुप", "रुकें", "आवाज बंद", "थांबा", "बोलणे थांबवा", "वाचणे थांबवा", "awaz band"
+            )
+        ) {
+            return VoiceCommandIntent.StopSpeaking
+        }
+
+        // 2. Emergency SOS intent (only if unambiguous actionable distress and NOT negated or informational)
+        val hasEmergencyPhrase = !isInformationalEmergencyQuery(normalized) && matchesAny(
             normalized,
             "emergency", "sos", "s o s", "help me emergency", "call emergency",
-            "contact emergency", "contact emergency sos", "call help my family", "help my family",
-            "आपातकालीन", "इमरजेंसी", "एसओएस", "मदद करो", "बचाओ", "संकट", "परिवार को मदद",
-            "आणीबाणी", "आपत्कालीन", "मदत करा", "वाचवा"
+            "contact sos", "contact sos urgently", "sos now", "emergency help me",
+            "call my emergency contact", "please call my family i need help", "call my family",
+            "i need help", "contact emergency", "contact emergency sos", "call help my family", "help my family",
+            "आपातकालीन", "इमरजेंसी", "इमरजेंसी संपर्क को फोन करो", "एसओएस",
+            "मदद करो", "मुझे तुरंत मदद चाहिए", "तुरंत मदद", "मेरे घरवालों को फोन करो", "घरवालों को फोन करो", "घर वालों को फोन करो",
+            "बचाओ", "संकट", "परिवार को मदद",
+            "आणीबाणी", "आपत्कालीन", "आपत्कालीन संपर्काला फोन करा",
+            "मला तातडीने मदत हवी आहे", "तातडीने मदत हवी", "मदत हवी आहे", "मदत करा", "वाचवा",
+            "माझ्या घरच्यांना लगेच फोन करा", "घरच्यांना लगेच फोन करा", "घरच्यांना फोन करा"
         )
         if (hasEmergencyPhrase) {
             val isNegated = emergencyNegations.any { normalized.contains(it) }
@@ -422,10 +430,18 @@ object VoiceCommandRouter {
         }
 
         if (isLiveKnowledgeQuery(normalized)) {
-            return VoiceCommandIntent.LiveKnowledgeQuestion(trimmed)
+            return VoiceCommandIntent.LiveKnowledgeQuestion(unwrappedQuestion)
         }
 
-        return VoiceCommandIntent.FreeformAssistantQuestion(trimmed)
+        return VoiceCommandIntent.FreeformAssistantQuestion(unwrappedQuestion)
+    }
+
+    private fun unwrapTrimmedQuestion(original: String, rawNormalized: String, normalized: String): String {
+        if (rawNormalized == normalized) return original
+        val cleaned = original.replace(Regex("^(stop|रुको|थांब|थांबा)[,\\s]+", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .trimEnd('.', '।', ',', ' ')
+        return cleaned.ifBlank { original }
     }
 
     private fun isLiveKnowledgeQuery(normalized: String): Boolean {
@@ -514,6 +530,34 @@ object VoiceCommandRouter {
         }
 
         return null
+    }
+
+    private fun unwrapInterruptionLead(normalized: String): String {
+        val exactProtectedStops = setOf(
+            "stop", "stop speaking", "stop reading", "stop listening", "stop assistant",
+            "stop talking", "stop audio", "stop mic", "stop emergency", "stop sos",
+            "रुको", "रुकें", "थांब", "थांबा"
+        )
+        if (normalized in exactProtectedStops) return normalized
+        val leadPrefixes = listOf("stop ", "रुको ", "थांब ", "थांबा ")
+        for (prefix in leadPrefixes) {
+            if (normalized.startsWith(prefix)) {
+                val remainder = normalized.removePrefix(prefix).trim()
+                val firstWord = remainder.substringBefore(' ')
+                if (remainder.split(' ').size >= 2 && firstWord !in setOf("speaking", "reading", "listening", "assistant", "talking", "audio", "mic", "emergency", "sos")) {
+                    return remainder
+                }
+            }
+        }
+        return normalized
+    }
+
+    private fun isInformationalEmergencyQuery(normalized: String): Boolean {
+        val informationalStarts = listOf(
+            "what is ", "what does ", "how does ", "explain ", "tell me about ", "who is ",
+            "इमरजेंसी क्या", "आपातकालीन क्या", "आपत्कालीन म्हणजे काय", "एसओएस क्या"
+        )
+        return informationalStarts.any { normalized.startsWith(it) }
     }
 
     private fun containsStemGroup(

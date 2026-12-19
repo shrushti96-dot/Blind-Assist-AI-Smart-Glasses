@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.VibrationEffect
+import android.util.Log
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.accessibility.AccessibilityManager
@@ -258,6 +259,7 @@ class CentralAudioArbitrator(
             speechRecognitionManager?.stopActiveRecognition()
         }
         speechRecognitionManager?.notifyTtsSpeaking(true)
+        runCatching { Log.d("NeuroEdgeBargeTrace", "TTS_STARTED t=${System.nanoTime() / 1_000_000L} pri=${priority.name} len=${text.length}") }
         return try {
             ttsRepository.speakAndAwait(text, locale.tag)
             true
@@ -303,6 +305,7 @@ class CentralAudioArbitrator(
     }
 
     override fun interruptAndClear() {
+        runCatching { Log.d("NeuroEdgeBargeTrace", "TTS_STOP_REQUESTED t=${System.nanoTime() / 1_000_000L}") }
         activeAnnounceJob?.cancel()
         activeAnnounceJob = null
         synchronized(arbitrationLock) {
@@ -311,5 +314,6 @@ class CentralAudioArbitrator(
         }
         ttsRepository.stop()
         speechRecognitionManager?.notifyTtsSpeaking(false)
+        runCatching { Log.d("NeuroEdgeBargeTrace", "TTS_STOPPED t=${System.nanoTime() / 1_000_000L}") }
     }
 }

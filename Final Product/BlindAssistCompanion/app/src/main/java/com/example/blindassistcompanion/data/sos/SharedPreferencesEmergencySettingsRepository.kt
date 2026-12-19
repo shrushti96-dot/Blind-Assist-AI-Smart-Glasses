@@ -20,6 +20,7 @@ class SharedPreferencesEmergencySettingsRepository @Inject constructor(
         private const val K_AUTO_CONSENT = "auto_sos_consent"
         private const val K_PRIMARY_UUID = "primary_contact_uuid"
         private const val K_COUNTDOWN_SEC = "sos_countdown_sec"
+        private const val K_DRY_RUN = "sos_dry_run_mode"
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -42,11 +43,17 @@ class SharedPreferencesEmergencySettingsRepository @Inject constructor(
         _preferences.value = _preferences.value.copy(countdownSeconds = clamped)
     }
 
+    override fun setDryRunMode(enabled: Boolean) {
+        prefs.edit().putBoolean(K_DRY_RUN, enabled).apply()
+        _preferences.value = _preferences.value.copy(dryRunMode = enabled)
+    }
+
     private fun load(): EmergencyPreferences {
         return EmergencyPreferences(
             autoEmergencyConsentGranted = prefs.getBoolean(K_AUTO_CONSENT, false),
             primaryContactUuid = prefs.getString(K_PRIMARY_UUID, null)?.takeIf { it.isNotBlank() },
-            countdownSeconds = prefs.getInt(K_COUNTDOWN_SEC, 5).coerceIn(3, 10)
+            countdownSeconds = prefs.getInt(K_COUNTDOWN_SEC, 5).coerceIn(3, 10),
+            dryRunMode = prefs.getBoolean(K_DRY_RUN, false)
         )
     }
 }
