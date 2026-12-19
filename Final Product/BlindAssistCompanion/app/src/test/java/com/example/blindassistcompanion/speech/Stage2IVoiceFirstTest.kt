@@ -234,8 +234,8 @@ class Stage2IVoiceFirstTest {
             sm.startOrToggleSession()
             advanceUntilIdle()
 
-            // Verified activation greeting first
-            assertTrue(tts.utterances.first().first.contains("NeuroEdge is active", ignoreCase = true))
+            // Verified natural short activation greeting first
+            assertTrue(tts.utterances.first().first.contains("I'm listening", ignoreCase = true))
             // Verified English help -> Hindi glasses reply -> Marathi camera reply -> English stop without overwriting fallback prefs
             assertTrue(tts.utterances.any { it.second == "en-IN" && it.first.contains("You can say", ignoreCase = true) })
             assertTrue(tts.utterances.any { it.second == "hi-IN" && it.first.contains("ब्लूटूथ चश्मा डिस्कनेक्ट है") })

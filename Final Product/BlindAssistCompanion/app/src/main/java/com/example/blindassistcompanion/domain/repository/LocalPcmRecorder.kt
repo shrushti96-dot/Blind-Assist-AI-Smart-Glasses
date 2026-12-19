@@ -36,6 +36,22 @@ interface LocalPcmRecorder {
         onCaptureStarted()
         return recordUtteranceAutoStop(outputWavFile, maxDurationMs, silenceTimeoutMs, noSpeechTimeoutMs)
     }
+
+    /**
+     * Monitors a single AudioRecord with a circular pre-roll ring buffer while TTS is playing.
+     * Returns null if TTS finishes normally without interruption, or a PcmRecordingResult if
+     * user speech triggers barge-in and completes an utterance seamlessly.
+     */
+    suspend fun awaitBargeInOrCaptureWithRingBuffer(
+        outputWavFile: File,
+        isTtsStillSpeaking: () -> Boolean,
+        isBluetoothAudioConnected: Boolean,
+        maxDurationMs: Long = 14_000L,
+        silenceTimeoutMs: Long = 1_350L,
+        onBargeInDetected: () -> Unit
+    ): Result<PcmRecordingResult?> = Result.success(null)
+
+    fun lastBargeInLatencyMs(): Long? = null
     fun playLastRecording(): Result<Unit>
     fun stopPlayback()
     fun release()

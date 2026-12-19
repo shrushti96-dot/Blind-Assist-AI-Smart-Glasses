@@ -76,8 +76,8 @@ fun FamilyListScreen(
             TopAppBar(
                 title = { 
                     Column {
-                        Text("Family & Friends", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Text("Manage recognized faces & priorities", color = Color(0xFF7E8494), fontSize = 12.sp)
+                        Text("My People", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Text("Consented family enrollment & emergency contacts (face weights pending)", color = Color(0xFF7E8494), fontSize = 11.sp)
                     }
                 },
                 navigationIcon = {

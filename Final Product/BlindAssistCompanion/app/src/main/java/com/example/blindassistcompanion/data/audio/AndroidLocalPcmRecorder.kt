@@ -10,6 +10,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
@@ -107,6 +109,8 @@ class AndroidLocalPcmRecorder @Inject constructor(
     override val isPlayingBack: StateFlow<Boolean> = _isPlayingBack.asStateFlow()
 
     private var audioRecord: AudioRecord? = null
+    private var acousticEchoCanceler: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var mediaPlayer: MediaPlayer? = null
     private var recordingJob: Job? = null
     private var activeOutputFile: File? = null
@@ -114,6 +118,10 @@ class AndroidLocalPcmRecorder @Inject constructor(
     private var bytesWritten: Long = 0L
     private var peakAmplitude: Int = 0
     private var startTimeMs: Long = 0L
+    @Volatile
+    private var lastBargeInLatencyMs: Long? = null
+
+    override fun lastBargeInLatencyMs(): Long? = lastBargeInLatencyMs
     @Volatile
     private var latestChunkRms: Double = 0.0
     @Volatile
@@ -223,6 +231,7 @@ class AndroidLocalPcmRecorder @Inject constructor(
             _lastError.value = null
 
             recorder.startRecording()
+            attachAudioEffects(recorder.audioSessionId)
             _state.value = PcmRecorderState.RECORDING
 
             recordingJob = ioScope.launch {
@@ -325,6 +334,7 @@ class AndroidLocalPcmRecorder @Inject constructor(
         } catch (_: Exception) {
         }
         recordingJob = null
+        releaseAudioEffects()
         currentRecorder.release()
         audioRecord = null
         abandonAudioFocus()
@@ -446,6 +456,253 @@ class AndroidLocalPcmRecorder @Inject constructor(
             }
             Result.failure(t)
         }
+    }
+
+    override suspend fun awaitBargeInOrCaptureWithRingBuffer(
+        outputWavFile: File,
+        isTtsStillSpeaking: () -> Boolean,
+        isBluetoothAudioConnected: Boolean,
+        maxDurationMs: Long,
+        silenceTimeoutMs: Long,
+        onBargeInDetected: () -> Unit
+    ): Result<PcmRecordingResult?> = withContext(Dispatchers.IO) {
+        if (_state.value == PcmRecorderState.RECORDING) {
+            return@withContext Result.success(null)
+        }
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            return@withContext Result.success(null)
+        }
+
+        val minBufferBytes = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE_HZ,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBufferBytes <= 0) {
+            return@withContext Result.success(null)
+        }
+
+        val bufferSizeBytes = maxOf(minBufferBytes * 2, SAMPLE_RATE_HZ * 2 / 5)
+        val recorder = try {
+            val source = if (AcousticEchoCanceler.isAvailable()) {
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            } else {
+                MediaRecorder.AudioSource.VOICE_RECOGNITION
+            }
+            AudioRecord(
+                source,
+                SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufferSizeBytes
+            )
+        } catch (_: Throwable) {
+            return@withContext Result.success(null)
+        }
+
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            return@withContext Result.success(null)
+        }
+
+        var localAec: AcousticEchoCanceler? = null
+        var localNs: NoiseSuppressor? = null
+        var localFocus: Boolean = false
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                localAec = runCatching { AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true } }.getOrNull()
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                localNs = runCatching { NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true } }.getOrNull()
+            }
+            recorder.startRecording()
+
+            val ringCap = SAMPLE_RATE_HZ * 6 / 5 // 1.2s circular pre-roll ring buffer
+            val ringBuffer = ShortArray(ringCap)
+            var ringWritePos = 0
+            var ringFilled = 0
+
+            val shortBuf = ShortArray(FRAME_SHORTS)
+            val byteBuf = ByteArray(FRAME_SHORTS * 2)
+            val monitorStartMs = System.currentTimeMillis()
+            var echoFloorSum = 0.0
+            var echoFloorCount = 0
+            var echoFloorRms = if (isBluetoothAudioConnected) 140.0 else 360.0
+            var sustainedBargeFrames = 0
+            var onsetFirstMs = 0L
+            var bargeTriggered = false
+            var ttsFinishedAtMs: Long? = null
+
+            // Phase 1: Monitor for genuine sustained human speech during TTS without running Whisper
+            while (isActive && !bargeTriggered) {
+                val readSamples = recorder.read(shortBuf, 0, shortBuf.size)
+                if (readSamples <= 0) break
+
+                val now = System.currentTimeMillis()
+                var sumSq = 0.0
+                for (i in 0 until readSamples) {
+                    val s = shortBuf[i]
+                    ringBuffer[ringWritePos] = s
+                    ringWritePos = (ringWritePos + 1) % ringCap
+                    if (ringFilled < ringCap) ringFilled++
+                    val sDouble = s.toDouble()
+                    sumSq += sDouble * sDouble
+                }
+                val rms = sqrt(sumSq / readSamples.toDouble())
+                val elapsed = now - monitorStartMs
+
+                // Adaptive speaker bleed baseline during first 260ms of playback
+                if (elapsed <= 260L && rms > 0.0) {
+                    echoFloorSum += rms
+                    echoFloorCount++
+                    echoFloorRms = (echoFloorSum / echoFloorCount.toDouble()).coerceIn(90.0, 900.0)
+                }
+
+                val bargeThreshold = if (isBluetoothAudioConnected) {
+                    maxOf(380.0, echoFloorRms * 2.2)
+                } else {
+                    maxOf(880.0, echoFloorRms * 2.4)
+                }
+
+                if (rms >= bargeThreshold) {
+                    if (sustainedBargeFrames == 0) onsetFirstMs = now
+                    sustainedBargeFrames++
+                    val strongBarge = rms >= bargeThreshold * 1.75
+                    if (sustainedBargeFrames >= 7 || (sustainedBargeFrames >= 5 && strongBarge)) {
+                        bargeTriggered = true
+                        lastBargeInLatencyMs = (now - onsetFirstMs).coerceAtLeast(20L)
+                        Log.d(
+                            "NeuroEdgeBargeIn",
+                            "Barge-in triggered! latency=${lastBargeInLatencyMs}ms rms=${rms.toInt()} thr=${bargeThreshold.toInt()} bt=$isBluetoothAudioConnected aec=${localAec?.enabled == true} ns=${localNs?.enabled == true}"
+                        )
+                        break
+                    }
+                } else {
+                    sustainedBargeFrames = 0
+                }
+
+                if (!isTtsStillSpeaking()) {
+                    if (ttsFinishedAtMs == null) {
+                        ttsFinishedAtMs = now
+                    } else if (now - ttsFinishedAtMs >= 90L) {
+                        break
+                    }
+                } else {
+                    ttsFinishedAtMs = null
+                }
+            }
+
+            if (!bargeTriggered) {
+                return@withContext Result.success(null)
+            }
+
+            // Immediately stop obsolete TTS and capture seamlessly on THIS AudioRecord
+            onBargeInDetected()
+            localFocus = requestTransientAudioFocus()
+            outputWavFile.parentFile?.mkdirs()
+
+            var capturedBytes = 0L
+            var localPeak = 0
+            val captureStartMs = System.currentTimeMillis()
+            var lastActiveSpeechMs = captureStartMs
+
+            FileOutputStream(outputWavFile).use { fos ->
+                fos.write(WavHeaderUtil.buildWavHeader(0L, SAMPLE_RATE_HZ, CHANNEL_COUNT, BITS_PER_SAMPLE))
+                // Flush ring buffer chronologically so start of user's interruption word isn't cut off
+                val ringStartIdx = if (ringFilled < ringCap) 0 else ringWritePos
+                for (i in 0 until ringFilled) {
+                    val sample = ringBuffer[(ringStartIdx + i) % ringCap].toInt()
+                    val amp = abs(sample)
+                    if (amp > localPeak) localPeak = amp
+                    fos.write(sample and 0xFF)
+                    fos.write((sample shr 8) and 0xFF)
+                    capturedBytes += 2L
+                }
+
+                while (isActive) {
+                    val readSamples = recorder.read(shortBuf, 0, shortBuf.size)
+                    if (readSamples <= 0) break
+                    val now = System.currentTimeMillis()
+                    var outIdx = 0
+                    var sumSq = 0.0
+                    for (i in 0 until readSamples) {
+                        val sInt = shortBuf[i].toInt()
+                        val amp = abs(sInt)
+                        if (amp > localPeak) localPeak = amp
+                        sumSq += sInt.toDouble() * sInt.toDouble()
+                        byteBuf[outIdx++] = (sInt and 0xFF).toByte()
+                        byteBuf[outIdx++] = ((sInt shr 8) and 0xFF).toByte()
+                    }
+                    fos.write(byteBuf, 0, readSamples * 2)
+                    capturedBytes += (readSamples * 2).toLong()
+
+                    val rms = sqrt(sumSq / readSamples.toDouble())
+                    if (rms >= SPEECH_ONSET_RMS) {
+                        lastActiveSpeechMs = now
+                    }
+                    if ((now - lastActiveSpeechMs) >= silenceTimeoutMs) {
+                        break
+                    }
+                    if ((now - captureStartMs) >= maxDurationMs) {
+                        break
+                    }
+                }
+                fos.flush()
+            }
+
+            RandomAccessFile(outputWavFile, "rw").use { raf ->
+                raf.seek(0L)
+                raf.write(WavHeaderUtil.buildWavHeader(capturedBytes, SAMPLE_RATE_HZ, CHANNEL_COUNT, BITS_PER_SAMPLE))
+            }
+            val sampleCount = (capturedBytes / 2L).toInt()
+            val durationMs = ((sampleCount.toDouble() / SAMPLE_RATE_HZ) * 1000.0).toLong()
+            val result = PcmRecordingResult(
+                filePath = outputWavFile.absolutePath,
+                sampleRateHz = SAMPLE_RATE_HZ,
+                channelCount = CHANNEL_COUNT,
+                bitsPerSample = BITS_PER_SAMPLE,
+                durationMs = durationMs,
+                sampleCount = sampleCount,
+                peakAmplitude = localPeak
+            )
+            _lastRecording.value = result
+            Result.success(result)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            runCatching { localAec?.release() }
+            runCatching { localNs?.release() }
+            runCatching { recorder.stop() }
+            runCatching { recorder.release() }
+            if (localFocus) abandonAudioFocus()
+        }
+    }
+
+    private fun attachAudioEffects(audioSessionId: Int) {
+        releaseAudioEffects()
+        runCatching {
+            if (AcousticEchoCanceler.isAvailable()) {
+                acousticEchoCanceler = AcousticEchoCanceler.create(audioSessionId)?.apply { enabled = true }
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                noiseSuppressor = NoiseSuppressor.create(audioSessionId)?.apply { enabled = true }
+            }
+            Log.d(
+                "NeuroEdgePcm",
+                "Attached audio effects aec=${acousticEchoCanceler?.enabled == true} ns=${noiseSuppressor?.enabled == true}"
+            )
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        runCatching { acousticEchoCanceler?.release() }
+        runCatching { noiseSuppressor?.release() }
+        acousticEchoCanceler = null
+        noiseSuppressor = null
     }
 
     override fun playLastRecording(): Result<Unit> {

@@ -42,6 +42,11 @@ class VisualPipelineCoordinator @Inject constructor(
     private val cloudUsageRepository: CloudUsageRepository
 ) {
     private val pipelineMutex = Mutex()
+    private val recentVisualContext = ArrayDeque<String>()
+
+    fun clearVisualContext() {
+        recentVisualContext.clear()
+    }
 
     suspend fun detectObjectsFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
         pipelineMutex.withLock {
@@ -227,11 +232,19 @@ class VisualPipelineCoordinator @Inject constructor(
                 objectDetector.unload()
             }
 
-            val englishPrompt = "Answer this question concisely in 1 or 2 plain English sentences for a visually impaired user. " +
-                "State only what is clearly visible. Do not claim exact distance or that any path is safe. Question: \"$userQuestion\""
+            val contextNote = if (recentVisualContext.isEmpty()) {
+                ""
+            } else {
+                " Previous visual turn context (only if relevant): ${recentVisualContext.joinToString(" | ")}."
+            }
+            val englishPrompt = "Answer this question concisely in 1 or 2 plain natural sentences for a visually impaired person. " +
+                "State only what is clearly visible in this fresh image (room layout, objects, colors, clothing type/pattern, readable sign, or handwriting). " +
+                "Do not claim exact meter distances or route safety.$contextNote Question: \"$userQuestion\""
             val gemmaRes = gemmaEngine.askVisualQuestion(frame.imageBytes, englishPrompt)
             if (gemmaRes.isSuccess) {
                 val res = gemmaRes.getOrThrow()
+                if (recentVisualContext.size >= 2) recentVisualContext.removeFirst()
+                recentVisualContext.addLast("Q:${userQuestion.take(60)} -> A:${res.answerEnglish.take(100)}")
                 val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
                 resourceGovernor.recordMeasurement(
                     cameraCaptureMs = camMs,

@@ -19,6 +19,12 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class DeviceOperatingMode(val label: String) {
+    ESSENTIAL_LOCAL("Essential Local Mode"),
+    ENHANCED_LOCAL_GEMMA("Enhanced Local Mode (Gemma)"),
+    ONLINE_HYBRID("Online Hybrid Mode")
+}
+
 data class Stage3RuntimeMetrics(
     val cameraCaptureMs: Long? = null,
     val yoloLatencyMs: Long? = null,
@@ -55,6 +61,23 @@ class SystemResourceGovernor @Inject constructor(
     companion object {
         private const val TAG = "NeuroEdgePerf"
         const val MIN_AVAIL_RAM_FOR_GEMMA_MB = 1_600L
+        const val MIN_TOTAL_PHYSICAL_RAM_FOR_GEMMA_MB = 5_500L
+    }
+
+    fun evaluateCapabilityMode(
+        isGemmaReady: Boolean,
+        isOnline: Boolean,
+        hasCloudEnhancementsConfigured: Boolean
+    ): DeviceOperatingMode {
+        val snap = sampleSystemSnapshot()
+        val hardwareAllowsGemma = snap.totalPhysicalRamMb >= MIN_TOTAL_PHYSICAL_RAM_FOR_GEMMA_MB &&
+            snap.availPhysicalRamMb >= MIN_AVAIL_RAM_FOR_GEMMA_MB &&
+            !snap.isLowMemory
+        return when {
+            isOnline && hasCloudEnhancementsConfigured -> DeviceOperatingMode.ONLINE_HYBRID
+            isGemmaReady && hardwareAllowsGemma -> DeviceOperatingMode.ENHANCED_LOCAL_GEMMA
+            else -> DeviceOperatingMode.ESSENTIAL_LOCAL
+        }
     }
 
     private var peakPssKb: Long? = null
@@ -146,6 +169,9 @@ class SystemResourceGovernor @Inject constructor(
 
     fun canLoadHeavyVisualModel(): Pair<Boolean, String?> {
         val snap = sampleSystemSnapshot()
+        if (snap.totalPhysicalRamMb in 1L until MIN_TOTAL_PHYSICAL_RAM_FOR_GEMMA_MB) {
+            return false to "Device physical RAM (${snap.totalPhysicalRamMb} MB) runs in Essential Mode (< ${MIN_TOTAL_PHYSICAL_RAM_FOR_GEMMA_MB} MB); Gemma disabled safely."
+        }
         if (snap.thermalStatusLabel == "Severe" ||
             snap.thermalStatusLabel == "Critical" ||
             snap.thermalStatusLabel == "Emergency"

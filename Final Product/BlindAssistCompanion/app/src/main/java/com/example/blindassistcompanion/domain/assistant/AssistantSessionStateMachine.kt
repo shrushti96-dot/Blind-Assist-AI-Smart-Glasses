@@ -57,39 +57,39 @@ enum class AssistantSessionState(val label: String) {
 
 object LocalizedAssistiveMessages {
     fun activationGreeting(locale: SupportedTtsLocale): String = when (locale) {
-        SupportedTtsLocale.EN_IN -> "NeuroEdge is active. How can I help you?"
-        SupportedTtsLocale.HI_IN -> "न्यूरोएज सक्रिय है। मैं आपकी कैसे मदद कर सकता हूँ?"
-        SupportedTtsLocale.MR_IN -> "न्यूरोएज सुरू आहे. मी तुम्हाला कशी मदत करू?"
+        SupportedTtsLocale.EN_IN -> "I'm listening."
+        SupportedTtsLocale.HI_IN -> "मैं सुन रहा हूँ।"
+        SupportedTtsLocale.MR_IN -> "मी ऐकत आहे."
     }
 
     fun assistantReady(locale: SupportedTtsLocale): String = when (locale) {
-        SupportedTtsLocale.EN_IN -> "Assistant ready."
-        SupportedTtsLocale.HI_IN -> "असिस्टेंट तैयार है।"
-        SupportedTtsLocale.MR_IN -> "असिस्टंट तयार आहे."
+        SupportedTtsLocale.EN_IN -> "Ready."
+        SupportedTtsLocale.HI_IN -> "तैयार हूँ।"
+        SupportedTtsLocale.MR_IN -> "तयार आहे."
     }
 
     fun listening(locale: SupportedTtsLocale): String = when (locale) {
-        SupportedTtsLocale.EN_IN -> "Listening."
-        SupportedTtsLocale.HI_IN -> "सुन रहा हूँ।"
-        SupportedTtsLocale.MR_IN -> "ऐकत आहे."
+        SupportedTtsLocale.EN_IN -> "I'm listening."
+        SupportedTtsLocale.HI_IN -> "मैं सुन रहा हूँ।"
+        SupportedTtsLocale.MR_IN -> "मी ऐकत आहे."
     }
 
     fun processingDelayed(locale: SupportedTtsLocale): String = when (locale) {
-        SupportedTtsLocale.EN_IN -> "Processing your request."
-        SupportedTtsLocale.HI_IN -> "आपके अनुरोध पर काम हो रहा है।"
-        SupportedTtsLocale.MR_IN -> "तुमच्या विनंतीवर प्रक्रिया सुरू आहे."
+        SupportedTtsLocale.EN_IN -> "Let me check."
+        SupportedTtsLocale.HI_IN -> "एक मिनट, देखता हूँ।"
+        SupportedTtsLocale.MR_IN -> "थांबा, पाहतो."
     }
 
     fun stopped(locale: SupportedTtsLocale): String = when (locale) {
-        SupportedTtsLocale.EN_IN -> "Stopped listening."
-        SupportedTtsLocale.HI_IN -> "सुनना बंद किया गया।"
-        SupportedTtsLocale.MR_IN -> "ऐकणे थांबवले आहे."
+        SupportedTtsLocale.EN_IN -> "Okay, stopping now."
+        SupportedTtsLocale.HI_IN -> "ठीक है, रुक रहा हूँ।"
+        SupportedTtsLocale.MR_IN -> "ठीक आहे, थांबत आहे."
     }
 
     fun speechNotUnderstood(locale: SupportedTtsLocale): String = when (locale) {
-        SupportedTtsLocale.EN_IN -> "Speech not understood. Please speak clearly and try again."
-        SupportedTtsLocale.HI_IN -> "आवाज स्पष्ट समझ नहीं आई। कृपया फिर से बोलें।"
-        SupportedTtsLocale.MR_IN -> "आवाज स्पष्ट समजला नाही. कृपया पुन्हा प्रयत्न करा."
+        SupportedTtsLocale.EN_IN -> "I couldn't hear that clearly. Please try again."
+        SupportedTtsLocale.HI_IN -> "मुझे स्पष्ट सुनाई नहीं दिया। कृपया फिर से बोलें।"
+        SupportedTtsLocale.MR_IN -> "मला नीट ऐकू आले नाही. कृपया पुन्हा बोला."
     }
 
     fun offlineFeatureUnavailable(locale: SupportedTtsLocale, featureName: String): String = when (locale) {
@@ -329,7 +329,40 @@ class AssistantSessionStateMachine(
             runAssistiveLoop(
                 onRequestOpenDeviceStatus = onRequestOpenDeviceStatus,
                 onRequestOpenSettings = onRequestOpenSettings,
-                onRequestConfirmSos = onRequestConfirmSos
+                onRequestConfirmSos = onRequestConfirmSos,
+                skipInitialGreeting = false
+            )
+        }
+    }
+
+    /**
+     * Allows immediate tactile/button interruption while the assistant is speaking,
+     * preserving urgent EMERGENCY safety announcements.
+     */
+    fun interruptAndListen(
+        onRequestOpenDeviceStatus: () -> Unit = {},
+        onRequestOpenSettings: () -> Unit = {},
+        onRequestConfirmSos: () -> Unit = {}
+    ) {
+        if (audioArbitrator.activePriority.value == AudioPriority.EMERGENCY) {
+            return
+        }
+        activeJob?.cancel()
+        activeJob = null
+        accessibleReadingController?.stop()
+        speechRecognitionManager.stopActiveRecognition()
+        audioArbitrator.interruptAndClear()
+        if (!isAnySpeechProviderReady()) {
+            refreshReadiness()
+            return
+        }
+        bluetoothControlHandler?.startAssistiveMediaSession()
+        activeJob = scope.launch {
+            runAssistiveLoop(
+                onRequestOpenDeviceStatus = onRequestOpenDeviceStatus,
+                onRequestOpenSettings = onRequestOpenSettings,
+                onRequestConfirmSos = onRequestConfirmSos,
+                skipInitialGreeting = true
             )
         }
     }
@@ -378,9 +411,6 @@ class AssistantSessionStateMachine(
     fun announceObstacleAlertsAvailability(
         locale: SupportedTtsLocale = unifiedLanguageManager.resolveInteractionLocale()
     ) {
-        if (_state.value == AssistantSessionState.LISTENING || _state.value == AssistantSessionState.PROCESSING) {
-            stopSession()
-        }
         val monitor = obstacleAlertMonitor
         if (monitor == null) {
             val msg = LocalizedAssistiveMessages.obstacleDetectorNotOperational(locale)
@@ -396,9 +426,6 @@ class AssistantSessionStateMachine(
     fun announceReadTextAvailability(
         locale: SupportedTtsLocale = unifiedLanguageManager.resolveInteractionLocale()
     ) {
-        if (_state.value == AssistantSessionState.LISTENING || _state.value == AssistantSessionState.PROCESSING) {
-            stopSession()
-        }
         val coordinator = visualPipelineCoordinator
         if (coordinator == null) {
             val msg = LocalizedAssistiveMessages.readTextNotIntegrated(locale)
@@ -442,14 +469,16 @@ class AssistantSessionStateMachine(
     private suspend fun runAssistiveLoop(
         onRequestOpenDeviceStatus: () -> Unit,
         onRequestOpenSettings: () -> Unit,
-        onRequestConfirmSos: () -> Unit
+        onRequestConfirmSos: () -> Unit,
+        skipInitialGreeting: Boolean = false
     ) {
         try {
             var keepGoing = _conversationMode.value
-            var isFollowUp = false
+            var isFollowUp = skipInitialGreeting
             var consecutiveUncertain = 0
             var listeningInactivityMs = 0L
             var awaitingNavigationDestination = false
+            var pendingRecognizedUtterance: HybridSpeechResult? = null
             // In Automatic Multilingual Mode, do not lock initial session greeting to a stale manual locale like Hindi.
             var sessionLocale = unifiedLanguageManager.beginSessionLocale()
             _lastDetectedLocale.value = sessionLocale
@@ -473,50 +502,56 @@ class AssistantSessionStateMachine(
                     return
                 }
 
-                // Speak activation prompt strictly before opening mic so TTS is never recorded as user speech.
-                if (!isFollowUp) {
-                    _state.value = AssistantSessionState.SPEAKING
-                    val greeting = LocalizedAssistiveMessages.activationGreeting(sessionLocale)
-                    _statusText.value = greeting
-                    audioArbitrator.announceAndAwait(
-                        AudioPriority.GENERAL_FEEDBACK,
-                        greeting,
-                        sessionLocale,
-                        HapticCue.LISTENING_START
-                    )
-                    delay(180L)
-                }
-
-                // Keep state out of LISTENING until audio capture actually starts.
                 val wavFile = File(cacheDirProvider(), "assistive_turn_pcm16.wav")
                 val listenTurnStartMs = System.currentTimeMillis()
                 var delayCueJob: Job? = null
-                val sttRes = speechRecognitionManager.recognizeSingleUtterance(
-                    locale = sessionLocale,
-                    outputWavFile = wavFile,
-                    onCaptureStarted = {
-                        runCatching { Log.d(TAG, "Microphone capture confirmed started (fallback=${sessionLocale.tag})") }
-                        _state.value = AssistantSessionState.LISTENING
-                        _statusText.value = LocalizedAssistiveMessages.listening(sessionLocale)
-                    },
-                    onProcessingStarted = {
-                        runCatching { Log.d(TAG, "End-of-speech captured; processing speech (fallback=${sessionLocale.tag})") }
-                        _state.value = AssistantSessionState.PROCESSING
-                        _statusText.value = LocalizedAssistiveMessages.processingDelayed(sessionLocale)
-                        delayCueJob?.cancel()
-                        delayCueJob = scope.launch {
-                            delay(2_200L)
-                            if (_state.value == AssistantSessionState.PROCESSING) {
-                                audioArbitrator.announce(
-                                    AudioPriority.GENERAL_FEEDBACK,
-                                    LocalizedAssistiveMessages.processingDelayed(sessionLocale),
-                                    sessionLocale
-                                )
+
+                val sttRes: Result<HybridSpeechResult> = if (pendingRecognizedUtterance != null) {
+                    val next = pendingRecognizedUtterance!!
+                    pendingRecognizedUtterance = null
+                    Result.success(next)
+                } else {
+                    // Speak short activation prompt strictly before opening mic so TTS is never recorded as user speech.
+                    if (!isFollowUp) {
+                        _state.value = AssistantSessionState.SPEAKING
+                        val greeting = LocalizedAssistiveMessages.activationGreeting(sessionLocale)
+                        _statusText.value = greeting
+                        audioArbitrator.announceAndAwait(
+                            AudioPriority.GENERAL_FEEDBACK,
+                            greeting,
+                            sessionLocale,
+                            HapticCue.LISTENING_START
+                        )
+                        delay(180L)
+                    }
+
+                    speechRecognitionManager.recognizeSingleUtterance(
+                        locale = sessionLocale,
+                        outputWavFile = wavFile,
+                        onCaptureStarted = {
+                            runCatching { Log.d(TAG, "Microphone capture confirmed started (fallback=${sessionLocale.tag})") }
+                            _state.value = AssistantSessionState.LISTENING
+                            _statusText.value = LocalizedAssistiveMessages.listening(sessionLocale)
+                        },
+                        onProcessingStarted = {
+                            runCatching { Log.d(TAG, "End-of-speech captured; processing speech (fallback=${sessionLocale.tag})") }
+                            _state.value = AssistantSessionState.PROCESSING
+                            _statusText.value = LocalizedAssistiveMessages.processingDelayed(sessionLocale)
+                            delayCueJob?.cancel()
+                            delayCueJob = scope.launch {
+                                delay(2_200L)
+                                if (_state.value == AssistantSessionState.PROCESSING) {
+                                    audioArbitrator.announce(
+                                        AudioPriority.GENERAL_FEEDBACK,
+                                        LocalizedAssistiveMessages.processingDelayed(sessionLocale),
+                                        sessionLocale
+                                    )
+                                }
                             }
-                        }
-                    },
-                    autoDetectLanguage = autoDetect
-                )
+                        },
+                        autoDetectLanguage = autoDetect
+                    )
+                }
 
                 if (sttRes.isFailure) {
                     delayCueJob?.cancel()
@@ -769,7 +804,32 @@ class AssistantSessionStateMachine(
                                 _lastResponseText.value = ocrRes.spokenText
                                 _statusText.value = ocrRes.spokenText
                                 _state.value = AssistantSessionState.SPEAKING
-                                reader.readDocument(ocrDoc, ocrRes.preferredSpeechLocale)
+                                if (continueSession && _conversationMode.value) {
+                                    val readerJob = scope.launch {
+                                        reader.readDocument(ocrDoc, ocrRes.preferredSpeechLocale)
+                                    }
+                                    val bargeRes = speechRecognitionManager.captureAndRecognizeDuringPlayback(
+                                        locale = activeLocale,
+                                        outputWavFile = File(cacheDirProvider(), "assistive_bargein_pcm16.wav"),
+                                        isTtsStillSpeaking = { readerJob.isActive },
+                                        isBluetoothAudioConnected = audioArbitrator.isBluetoothAudioConnected.value,
+                                        onBargeInDetected = {
+                                            reader.stop()
+                                            audioArbitrator.interruptAndClear()
+                                            _state.value = AssistantSessionState.LISTENING
+                                            _statusText.value = LocalizedAssistiveMessages.listening(activeLocale)
+                                        },
+                                        onProcessingStarted = {
+                                            _state.value = AssistantSessionState.PROCESSING
+                                            _statusText.value = LocalizedAssistiveMessages.processingDelayed(activeLocale)
+                                        },
+                                        autoDetectLanguage = autoDetect
+                                    )
+                                    readerJob.join()
+                                    pendingRecognizedUtterance = bargeRes.getOrNull()
+                                } else {
+                                    reader.readDocument(ocrDoc, ocrRes.preferredSpeechLocale)
+                                }
                                 null
                             } else {
                                 ocrRes.spokenText
@@ -904,6 +964,38 @@ class AssistantSessionStateMachine(
                     is VoiceCommandIntent.Help -> LocalizedAssistiveMessages.helpCommands(activeLocale)
                     is VoiceCommandIntent.ActivateAssistant -> LocalizedAssistiveMessages.assistantReady(activeLocale)
                     is VoiceCommandIntent.UncertainOrBlocked -> LocalizedAssistiveMessages.speechNotUnderstood(activeLocale)
+                    is VoiceCommandIntent.LiveKnowledgeQuestion -> {
+                        if (!isOnline) {
+                            when (activeLocale) {
+                                SupportedTtsLocale.EN_IN -> "Live weather, news, or current facts require an internet connection."
+                                SupportedTtsLocale.HI_IN -> "ताजा मौसम, समाचार या वर्तमान जानकारी के लिए इंटरनेट आवश्यक है।"
+                                SupportedTtsLocale.MR_IN -> "सध्याचे हवामान, बातम्या किंवा ताजी माहिती यासाठी इंटरनेट आवश्यक आहे."
+                            }
+                        } else if (generativeAiRepository.isConfigured) {
+                            val langName = when (activeLocale) {
+                                SupportedTtsLocale.HI_IN -> "Hindi"
+                                SupportedTtsLocale.MR_IN -> "Marathi"
+                                SupportedTtsLocale.EN_IN -> "English"
+                            }
+                            val res = generativeAiRepository.askAssistant(
+                                ByteArray(0),
+                                "Answer this current factual question concisely in 1 or 2 sentences in $langName. Do not invent facts if unsure. Question: \"${intent.question}\""
+                            )
+                            res.getOrElse {
+                                when (activeLocale) {
+                                    SupportedTtsLocale.EN_IN -> "Live information lookup could not complete right now."
+                                    SupportedTtsLocale.HI_IN -> "अभी ऑनलाइन जानकारी प्राप्त नहीं हो सकी।"
+                                    SupportedTtsLocale.MR_IN -> "सध्या ऑनलाइन माहिती मिळू शकली नाही."
+                                }
+                            }
+                        } else {
+                            when (activeLocale) {
+                                SupportedTtsLocale.EN_IN -> "Online assistant key is not configured for live internet facts."
+                                SupportedTtsLocale.HI_IN -> "ताजा ऑनलाइन जानकारी के लिए ऑनलाइन एआई कुंजी सेट नहीं है।"
+                                SupportedTtsLocale.MR_IN -> "ताज्या ऑनलाइन माहितीसाठी ऑनलाइन एआय की सेट केलेली नाही."
+                            }
+                        }
+                    }
                     is VoiceCommandIntent.FreeformAssistantQuestion -> {
                         val localQuick = handleGeneralNonVisualQuestion(intent.question, activeLocale)
                         if (localQuick != null) {
@@ -925,8 +1017,33 @@ class AssistantSessionStateMachine(
                         audioArbitrator.setRepeatableResponse(reply, responseSpeechLocale)
                     }
                     _state.value = AssistantSessionState.SPEAKING
-                    audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, reply, responseSpeechLocale)
-                    delay(200L)
+                    if (continueSession && _conversationMode.value && isRepeatableContent && reply.length >= 24) {
+                        val ttsJob = scope.launch {
+                            audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, reply, responseSpeechLocale)
+                        }
+                        val bargeRes = speechRecognitionManager.captureAndRecognizeDuringPlayback(
+                            locale = activeLocale,
+                            outputWavFile = File(cacheDirProvider(), "assistive_bargein_pcm16.wav"),
+                            isTtsStillSpeaking = { ttsJob.isActive },
+                            isBluetoothAudioConnected = audioArbitrator.isBluetoothAudioConnected.value,
+                            onBargeInDetected = {
+                                audioArbitrator.interruptAndClear()
+                                _state.value = AssistantSessionState.LISTENING
+                                _statusText.value = LocalizedAssistiveMessages.listening(activeLocale)
+                            },
+                            onProcessingStarted = {
+                                _state.value = AssistantSessionState.PROCESSING
+                                _statusText.value = LocalizedAssistiveMessages.processingDelayed(activeLocale)
+                            },
+                            autoDetectLanguage = autoDetect
+                        )
+                        ttsJob.join()
+                        pendingRecognizedUtterance = bargeRes.getOrNull()
+                        if (pendingRecognizedUtterance == null) delay(160L)
+                    } else {
+                        audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, reply, responseSpeechLocale)
+                        delay(180L)
+                    }
                 }
 
                 keepGoing = continueSession && _conversationMode.value
@@ -953,7 +1070,9 @@ class AssistantSessionStateMachine(
         val hasVisualIntent = listOf(
             "see", "front", "look", "around", "describe", "camera", "object", "color", "colour",
             "read", "text", "board", "sign", "label", "person", "who is", "wearing", "photo",
-            "सामने", "क्या है", "देखो", "रंग", "पढ़", "समोर", "काय आहे", "बघ", "वाच"
+            "shirt", "kurta", "dress", "cloth", "pattern", "stripe", "button", "cupboard", "room", "handwriting", "writing",
+            "सामने", "क्या है", "देखो", "रंग", "पढ़", "कपड़", "शर्ट", "कुर्ता", "अलमारी", "कमरा",
+            "समोर", "काय आहे", "बघ", "वाच", "कापड", "कपडे"
         ).any { q.contains(it) }
         if (hasVisualIntent) return null
 
@@ -992,9 +1111,9 @@ class AssistantSessionStateMachine(
     ): String {
         return when (outcome) {
             is NavigationLaunchOutcome.Launched -> when (locale) {
-                SupportedTtsLocale.EN_IN -> "Launching walking directions to ${outcome.destinationLabel} in Google Maps."
-                SupportedTtsLocale.HI_IN -> "${outcome.destinationLabel} के लिए गूगल मैप्स पैदल नेविगेशन शुरू हो रहा है।"
-                SupportedTtsLocale.MR_IN -> "${outcome.destinationLabel} साठी गूगल मॅप्स पायी नेव्हिगेशन सुरू होत आहे."
+                SupportedTtsLocale.EN_IN -> "I've opened directions to ${outcome.destinationLabel} in Google Maps for you."
+                SupportedTtsLocale.HI_IN -> "मैंने ${outcome.destinationLabel} के लिए गूगल मैप्स में रास्ता खोल दिया है।"
+                SupportedTtsLocale.MR_IN -> "मी ${outcome.destinationLabel} साठी गूगल मॅप्समध्ये मार्ग सुरू केला आहे."
             }
             NavigationLaunchOutcome.HomeNotConfigured -> when (locale) {
                 SupportedTtsLocale.EN_IN -> "Home destination is not saved yet. Open Settings and add Home under Saved Places."

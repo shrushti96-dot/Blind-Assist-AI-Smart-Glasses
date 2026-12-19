@@ -221,21 +221,27 @@ class ObstacleAlertMonitor @Inject constructor(
     }
 
     private fun formatObstacleWarning(obj: DetectedObject, locale: SupportedTtsLocale): String {
+        val isUpperBodyHazard = obj.box.top < 0.42f && obj.box.bottom < 0.72f
         return when (locale) {
-            SupportedTtsLocale.EN_IN -> when (obj.zone) {
-                HorizontalZone.CENTER -> "${obj.label} ahead."
-                HorizontalZone.LEFT -> "${obj.label} on your left."
-                HorizontalZone.RIGHT -> "${obj.label} on your right."
+            SupportedTtsLocale.EN_IN -> when {
+                isUpperBodyHazard && obj.zone == HorizontalZone.CENTER -> "${obj.label} overhead ahead."
+                isUpperBodyHazard && obj.zone == HorizontalZone.LEFT -> "${obj.label} high on your left."
+                isUpperBodyHazard && obj.zone == HorizontalZone.RIGHT -> "${obj.label} high on your right."
+                obj.zone == HorizontalZone.CENTER -> "${obj.label} ahead."
+                obj.zone == HorizontalZone.LEFT -> "${obj.label} on your left."
+                else -> "${obj.label} on your right."
             }
-            SupportedTtsLocale.HI_IN -> when (obj.zone) {
-                HorizontalZone.CENTER -> "सावधान, सामने ${obj.label} है।"
-                HorizontalZone.LEFT -> "बाईं ओर ${obj.label} है।"
-                HorizontalZone.RIGHT -> "दाईं ओर ${obj.label} है।"
+            SupportedTtsLocale.HI_IN -> when {
+                isUpperBodyHazard && obj.zone == HorizontalZone.CENTER -> "सावधान, सामने ऊंचाई पर ${obj.label} है।"
+                obj.zone == HorizontalZone.CENTER -> "सावधान, सामने ${obj.label} है।"
+                obj.zone == HorizontalZone.LEFT -> "बाईं ओर ${obj.label} है।"
+                else -> "दाईं ओर ${obj.label} है।"
             }
-            SupportedTtsLocale.MR_IN -> when (obj.zone) {
-                HorizontalZone.CENTER -> "सावधान, समोर ${obj.label} आहे."
-                HorizontalZone.LEFT -> "डाव्या बाजूला ${obj.label} आहे."
-                HorizontalZone.RIGHT -> "उजव्या बाजूला ${obj.label} आहे."
+            SupportedTtsLocale.MR_IN -> when {
+                isUpperBodyHazard && obj.zone == HorizontalZone.CENTER -> "सावधान, समोर उंचावर ${obj.label} आहे."
+                obj.zone == HorizontalZone.CENTER -> "सावधान, समोर ${obj.label} आहे."
+                obj.zone == HorizontalZone.LEFT -> "डाव्या बाजूला ${obj.label} आहे."
+                else -> "उजव्या बाजूला ${obj.label} आहे."
             }
         }
     }

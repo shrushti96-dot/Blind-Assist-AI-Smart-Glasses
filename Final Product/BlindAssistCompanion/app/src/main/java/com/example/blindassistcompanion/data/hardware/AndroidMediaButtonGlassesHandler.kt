@@ -94,6 +94,38 @@ class AndroidMediaButtonGlassesHandler @Inject constructor(
         audioArbitrator.updateBluetoothAudioState(connected, _glassesDeviceName.value)
     }
 
+    override fun preferBluetoothScoMicrophone(enabled: Boolean): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (!enabled) {
+                    audioManager.clearCommunicationDevice()
+                    false
+                } else {
+                    val commDevice = audioManager.availableCommunicationDevices.firstOrNull { info ->
+                        info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    }
+                    if (commDevice != null) {
+                        audioManager.setCommunicationDevice(commDevice)
+                    } else {
+                        false
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                if (enabled && _glassesState.value == GlassesConnectionState.CONNECTED) {
+                    audioManager.startBluetoothSco()
+                    audioManager.isBluetoothScoOn = true
+                    true
+                } else {
+                    audioManager.isBluetoothScoOn = false
+                    audioManager.stopBluetoothSco()
+                    false
+                }
+            }
+        }.getOrDefault(false)
+    }
+
     override fun startAssistiveMediaSession() {
         mainHandler.post {
             if (mediaSession == null) {
@@ -143,6 +175,7 @@ class AndroidMediaButtonGlassesHandler @Inject constructor(
 
     override fun stopAssistiveMediaSession() {
         mainHandler.post {
+            preferBluetoothScoMicrophone(false)
             mediaSession?.isActive = false
             _isMediaSessionActive.value = false
         }
@@ -153,6 +186,7 @@ class AndroidMediaButtonGlassesHandler @Inject constructor(
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         }
         mainHandler.post {
+            preferBluetoothScoMicrophone(false)
             mediaSession?.isActive = false
             mediaSession?.release()
             mediaSession = null

@@ -449,6 +449,18 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
+    fun interruptAndListen(
+        onNavigateToDeviceStatus: () -> Unit = {},
+        onNavigateToSettings: () -> Unit = {},
+        onNavigateToConfirmSos: () -> Unit = {}
+    ) {
+        assistantSessionStateMachine.interruptAndListen(
+            onRequestOpenDeviceStatus = onNavigateToDeviceStatus,
+            onRequestOpenSettings = onNavigateToSettings,
+            onRequestConfirmSos = onNavigateToConfirmSos
+        )
+    }
+
     fun navigateHomeOrGuide() {
         assistantSessionStateMachine.executeNavigateHomeAction(speakFeedback = true)
     }

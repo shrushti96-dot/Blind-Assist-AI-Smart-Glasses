@@ -11,6 +11,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
+import com.example.blindassistcompanion.presentation.dashboard.CompanionControlsScreen
 import com.example.blindassistcompanion.presentation.dashboard.DashboardScreen
 import com.example.blindassistcompanion.presentation.device.DeviceStatusScreen
 import com.example.blindassistcompanion.presentation.faces.AddFamilyScreen
@@ -33,12 +34,24 @@ fun MainNavigation() {
         entry<Main> {
           DashboardScreen(
               viewModel = hiltViewModel(),
+              onNavigateToCompanionControls = { backStack.add(CompanionControls) },
               onNavigateToDeviceStatus = { backStack.add(DeviceStatus) },
               onNavigateToSpeechDiagnostics = { backStack.add(SpeechDiagnostics) },
               onNavigateToSettings = { backStack.add(Settings) },
-              onNavigateToAssistant = { /* Handled via Dashboard quick action */ },
+              onNavigateToAssistant = { /* Handled via Assistive Home mic */ },
               onNavigateToFaces = { backStack.add(Faces) },
               onNavigateToSos = { autoTrigger -> backStack.add(Sos(autoTrigger)) }
+          )
+        }
+        entry<CompanionControls> {
+          CompanionControlsScreen(
+              viewModel = hiltViewModel(),
+              onNavigateToDeviceStatus = { backStack.add(DeviceStatus) },
+              onNavigateToSettings = { backStack.add(Settings) },
+              onNavigateToSpeechDiagnostics = { backStack.add(SpeechDiagnostics) },
+              onNavigateToMyPeople = { backStack.add(Faces) },
+              onNavigateToSos = { autoTrigger -> backStack.add(Sos(autoTrigger)) },
+              onNavigateBack = { backStack.removeLastOrNull() }
           )
         }
         entry<Settings> {

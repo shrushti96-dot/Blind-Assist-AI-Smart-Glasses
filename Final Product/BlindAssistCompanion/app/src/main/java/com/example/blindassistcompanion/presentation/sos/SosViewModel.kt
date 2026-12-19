@@ -125,6 +125,12 @@ class SosViewModel private constructor(
     private val _statusMessage = MutableStateFlow("")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 
+    private var nextCallEscalationIdx: Int = 1
+
+    fun resetCallEscalation() {
+        nextCallEscalationIdx = 1
+    }
+
     private val _deliveryState = MutableStateFlow(SosDeliveryState.IDLE)
     val deliveryState: StateFlow<SosDeliveryState> = _deliveryState.asStateFlow()
 
@@ -251,7 +257,9 @@ class SosViewModel private constructor(
         } else {
             "(Location unavailable)"
         }
-        val message = "EMERGENCY SOS: I need help! Location: $locationLine"
+        val timestamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", java.util.Locale.getDefault())
+            .format(java.util.Date())
+        val message = "EMERGENCY SOS ($timestamp): I need help! Location: $locationLine"
 
         if (dryRun) {
             lastDispatchEpochMs = System.currentTimeMillis()
@@ -299,15 +307,42 @@ class SosViewModel private constructor(
         if (sentCount > 0 || callRes.isSuccess) {
             _deliveryState.value = if (sentCount > 0) SosDeliveryState.DELIVERY_UNCONFIRMED else SosDeliveryState.CALL_INITIATED
             _statusMessage.value = "SMS submitted: $sentCount/${ordered.size} ($failedCount failed) · $callStatusText"
+            val fallbackNote = if (ordered.size > 1) " Tap Call Next Contact to try ${ordered[1].name}." else ""
             speakEmergency(
-                "Emergency SMS submitted for $sentCount contacts. $callStatusText. ${if (location == null) "GPS location unavailable." else ""}".trim(),
+                "Emergency SMS submitted for $sentCount contacts. $callStatusText. ${if (location == null) "GPS location unavailable." else ""}$fallbackNote".trim(),
                 HapticCue.URGENT_WARNING
             )
+            nextCallEscalationIdx = 1
         } else {
             _deliveryState.value = SosDeliveryState.FAILED
             _statusMessage.value = "Failed both emergency SMS and call dispatch."
             speakEmergency("Emergency alert failed. Check SIM signal and SMS or Phone permissions.")
             _isSosTriggered.value = false
+        }
+    }
+
+    fun callNextContact() {
+        viewModelScope.launch {
+            val ordered = loadOrderedEmergencyContacts()
+            if (ordered.size <= 1) {
+                speakEmergency("No backup emergency contact configured.")
+                return@launch
+            }
+            if (nextCallEscalationIdx >= ordered.size) {
+                _statusMessage.value = "All priority emergency contacts tried."
+                speakEmergency("All configured priority emergency contacts have been offered.")
+                nextCallEscalationIdx = 1
+                return@launch
+            }
+            val target = ordered[nextCallEscalationIdx]
+            nextCallEscalationIdx++
+            _statusMessage.value = "Calling backup contact: ${target.name}..."
+            speakEmergency("Calling backup contact ${target.name}.")
+            val result = sosPlatformGateway.placeEmergencyCall(target.phoneNumber, allowDirectCall = true)
+            if (result.isFailure) {
+                _deliveryState.value = SosDeliveryState.FAILED
+                _statusMessage.value = result.exceptionOrNull()?.message ?: "Call failed."
+            }
         }
     }
 

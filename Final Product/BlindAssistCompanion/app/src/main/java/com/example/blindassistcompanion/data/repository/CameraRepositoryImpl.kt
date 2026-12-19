@@ -1,6 +1,7 @@
 package com.example.blindassistcompanion.data.repository
 
 import com.example.blindassistcompanion.data.camera.Esp32CameraSourcePlaceholder
+import com.example.blindassistcompanion.data.camera.Esp32HttpCameraSource
 import com.example.blindassistcompanion.data.camera.PhoneCameraSource
 import com.example.blindassistcompanion.data.camera.SampleImageCameraSource
 import com.example.blindassistcompanion.domain.model.CameraConnectionState
@@ -30,7 +31,7 @@ class CameraRepositoryImpl(
 
     @Inject
     constructor(
-        esp32Source: Esp32CameraSourcePlaceholder,
+        esp32Source: Esp32HttpCameraSource,
         phoneCameraSource: PhoneCameraSource,
         sampleSource: SampleImageCameraSource
     ) : this(

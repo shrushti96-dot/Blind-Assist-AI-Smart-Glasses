@@ -65,6 +65,7 @@ interface BluetoothControlHandler {
     val buttonEvents: Flow<GlassesButtonEvent>
 
     fun refreshConnectedAudioDevices()
+    fun preferBluetoothScoMicrophone(enabled: Boolean): Boolean = false
     fun startAssistiveMediaSession()
     fun stopAssistiveMediaSession()
     fun release()

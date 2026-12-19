@@ -288,6 +288,22 @@ interface SpeechRecognitionManager {
         onProcessingStarted: () -> Unit = {},
         autoDetectLanguage: Boolean = false
     ): Result<HybridSpeechResult>
+
+    /**
+     * Lightweight full-duplex barge-in monitor while TTS is speaking.
+     * Returns null if TTS completes normally without user speech interruption, or returns
+     * the newly captured + recognized utterance if user interrupted cleanly.
+     */
+    suspend fun captureAndRecognizeDuringPlayback(
+        locale: SupportedTtsLocale,
+        outputWavFile: File,
+        isTtsStillSpeaking: () -> Boolean,
+        isBluetoothAudioConnected: Boolean,
+        onBargeInDetected: () -> Unit,
+        onProcessingStarted: () -> Unit = {},
+        autoDetectLanguage: Boolean = true
+    ): Result<HybridSpeechResult?> = Result.success(null)
+
     fun stopActiveRecognition()
 
     fun acquireMicForNativeStt(): Result<Unit>

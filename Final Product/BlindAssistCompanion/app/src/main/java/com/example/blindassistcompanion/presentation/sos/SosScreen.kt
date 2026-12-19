@@ -321,6 +321,20 @@ fun SosScreen(
                     }
                 }
 
+                if (emergencyContacts.size > 1) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.callNextContact() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Call next priority emergency contact if primary did not answer" },
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Call Next Priority Contact (#2+)", color = Color.White, fontWeight = FontWeight.Medium)
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Row(

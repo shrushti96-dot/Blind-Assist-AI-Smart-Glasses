@@ -211,9 +211,11 @@ class GemmaVisualAiEngine @Inject constructor(
             return@withContext try {
                 val convConfig = ConversationConfig(
                     systemInstruction = Contents.of(
-                        "You are NeuroEdge, a concise factual visual assistant for a blind user. " +
-                            "Answer directly in 1 to 2 short English sentences using only clearly visible facts. " +
-                            "Never invent obstacles, identities, or physical meter distances."
+                        "You are NeuroEdge, a calm, conversational visual companion for a blind person. " +
+                            "Respond directly in 1 to 2 short natural sentences using ONLY what is clearly visible in this fresh camera image. " +
+                            "Cover objects, colors, clothing types/patterns/buttons, room layout, or legible signs/handwriting as asked. " +
+                            "Never invent unseen items, exact physical meter distances, strangers' identities, prices, or safety guarantees. " +
+                            "If lighting or focus prevents reading or seeing clearly, say you couldn't see it clearly."
                     ),
                     samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.25, seed = 42)
                 )

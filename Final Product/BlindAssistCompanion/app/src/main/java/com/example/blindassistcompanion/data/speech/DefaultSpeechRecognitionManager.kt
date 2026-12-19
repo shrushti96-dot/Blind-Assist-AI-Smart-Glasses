@@ -279,7 +279,77 @@ class DefaultSpeechRecognitionManager(
             )
         }
         val recording = recordingRes.getOrThrow()
-        if (recording.sampleCount <= 0 || recording.durationMs < 250L) {
+        processRecordedWav(
+            outputWavFile = outputWavFile,
+            recordingDurationMs = recording.durationMs,
+            sampleCount = recording.sampleCount,
+            locale = locale,
+            autoDetectLanguage = autoDetectLanguage,
+            onProcessingStarted = onProcessingStarted
+        )
+    }
+
+    override suspend fun captureAndRecognizeDuringPlayback(
+        locale: SupportedTtsLocale,
+        outputWavFile: File,
+        isTtsStillSpeaking: () -> Boolean,
+        isBluetoothAudioConnected: Boolean,
+        onBargeInDetected: () -> Unit,
+        onProcessingStarted: () -> Unit,
+        autoDetectLanguage: Boolean
+    ): Result<HybridSpeechResult?> = withContext(Dispatchers.IO) {
+        val recorder = localPcmRecorder ?: return@withContext Result.success(null)
+        val lock = acquireMicForPcmRecorder()
+        if (lock.isFailure) return@withContext Result.success(null)
+
+        val captureRes = try {
+            recorder.awaitBargeInOrCaptureWithRingBuffer(
+                outputWavFile = outputWavFile,
+                isTtsStillSpeaking = isTtsStillSpeaking,
+                isBluetoothAudioConnected = isBluetoothAudioConnected,
+                onBargeInDetected = onBargeInDetected
+            )
+        } finally {
+            releasePcmRecorder()
+        }
+
+        if (captureRes.isFailure) {
+            return@withContext Result.failure(captureRes.exceptionOrNull() ?: IllegalStateException("Barge-in capture error"))
+        }
+        val recording = captureRes.getOrNull() ?: return@withContext Result.success(null)
+        val recognized = processRecordedWav(
+            outputWavFile = outputWavFile,
+            recordingDurationMs = recording.durationMs,
+            sampleCount = recording.sampleCount,
+            locale = locale,
+            autoDetectLanguage = autoDetectLanguage,
+            onProcessingStarted = onProcessingStarted
+        )
+        recognized.map { it }
+    }
+
+    private suspend fun processRecordedWav(
+        outputWavFile: File,
+        recordingDurationMs: Long,
+        sampleCount: Int,
+        locale: SupportedTtsLocale,
+        autoDetectLanguage: Boolean,
+        onProcessingStarted: () -> Unit
+    ): Result<HybridSpeechResult> = withContext(Dispatchers.IO) {
+        val isOnline = refreshConnectivity()
+        val cloudLimits = cloudUsageRepository?.limits?.value
+        val operatingMode = cloudLimits?.operatingMode ?: CloudOperatingMode.LOCAL_FIRST_HYBRID
+        val hasSarvamConfigured = (sarvamApiKeyProvider().isNotBlank() || sarvamProxyConfiguredProvider()) && sarvamApi != null
+        val canTryOnlineSarvam = isOnline &&
+            operatingMode != CloudOperatingMode.LOCAL_ONLY_FREE &&
+            hasSarvamConfigured &&
+            _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
+        val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
+            whisperEngine.loadedVariant.value != null
+        val nativeEnAvailable = nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
+            _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
+
+        if (sampleCount <= 0 || recordingDurationMs < 250L) {
             cloudUsageRepository?.recordVadSilenceBlocked()
             return@withContext Result.failure(NoSpeechTimeoutException("No speech detected during listening window."))
         }
@@ -304,7 +374,7 @@ class DefaultSpeechRecognitionManager(
         }
 
         val cloudAudioFile = vadAnalysis?.trimmedWavFile?.takeIf { it.exists() } ?: outputWavFile
-        val billableAudioMs = vadAnalysis?.trimmedDurationMs?.takeIf { it > 0L } ?: recording.durationMs
+        val billableAudioMs = vadAnalysis?.trimmedDurationMs?.takeIf { it > 0L } ?: recordingDurationMs
 
         // Step 1 (if online + Sarvam/Proxy configured + budget & dedup allow): try Sarvam STT once (no auto-retry)
         if (canTryOnlineSarvam) {
@@ -396,6 +466,7 @@ class DefaultSpeechRecognitionManager(
 
         val ensureRes = whisperEngine.ensureLoaded(WhisperModelVariant.TINY_Q5_1)
         if (ensureRes.isFailure) {
+            trimmedWavFile.delete()
             return@withContext Result.failure(
                 ensureRes.exceptionOrNull() ?: IllegalStateException("Failed initializing offline Whisper model.")
             )

@@ -29,6 +29,7 @@ enum class VoiceActionId {
     STOP_AUDIO,
     OPEN_SETTINGS,
     SWITCH_LANGUAGE,
+    LIVE_KNOWLEDGE_QUESTION,
     FREEFORM_QUESTION,
     UNCERTAIN
 }
@@ -70,6 +71,7 @@ object VoiceActionRegistry {
         VoiceActionId.STOP_AUDIO to VoiceActionDescriptor(VoiceActionId.STOP_AUDIO, true, false, "Operational"),
         VoiceActionId.OPEN_SETTINGS to VoiceActionDescriptor(VoiceActionId.OPEN_SETTINGS, true, false, "Operational"),
         VoiceActionId.SWITCH_LANGUAGE to VoiceActionDescriptor(VoiceActionId.SWITCH_LANGUAGE, true, false, "Operational"),
+        VoiceActionId.LIVE_KNOWLEDGE_QUESTION to VoiceActionDescriptor(VoiceActionId.LIVE_KNOWLEDGE_QUESTION, false, false, "Requires internet connection; never guesses offline"),
         VoiceActionId.FREEFORM_QUESTION to VoiceActionDescriptor(VoiceActionId.FREEFORM_QUESTION, false, false, "Honest camera/AI boundary"),
         VoiceActionId.UNCERTAIN to VoiceActionDescriptor(VoiceActionId.UNCERTAIN, true, false, "Operational retry recovery")
     )
@@ -106,6 +108,7 @@ sealed interface VoiceCommandIntent {
     data object CancelEmergency : VoiceCommandIntent { override val actionId = VoiceActionId.CANCEL_EMERGENCY }
     data object Help : VoiceCommandIntent { override val actionId = VoiceActionId.HELP }
     data class ChangePreferredLanguage(val targetLocale: SupportedTtsLocale) : VoiceCommandIntent { override val actionId = VoiceActionId.SWITCH_LANGUAGE }
+    data class LiveKnowledgeQuestion(val question: String) : VoiceCommandIntent { override val actionId = VoiceActionId.LIVE_KNOWLEDGE_QUESTION }
     data class FreeformAssistantQuestion(val question: String) : VoiceCommandIntent { override val actionId = VoiceActionId.FREEFORM_QUESTION }
     data class UncertainOrBlocked(val rawTranscript: String, val reason: String) : VoiceCommandIntent { override val actionId = VoiceActionId.UNCERTAIN }
 }
@@ -211,7 +214,8 @@ object VoiceCommandRouter {
         val hasEmergencyPhrase = matchesAny(
             normalized,
             "emergency", "sos", "s o s", "help me emergency", "call emergency",
-            "आपातकालीन", "इमरजेंसी", "एसओएस", "मदद करो", "बचाओ", "संकट",
+            "contact emergency", "contact emergency sos", "call help my family", "help my family",
+            "आपातकालीन", "इमरजेंसी", "एसओएस", "मदद करो", "बचाओ", "संकट", "परिवार को मदद",
             "आणीबाणी", "आपत्कालीन", "मदत करा", "वाचवा"
         )
         if (hasEmergencyPhrase) {
@@ -261,6 +265,7 @@ object VoiceCommandRouter {
         if (matchesAny(
                 normalized,
                 "open settings", "go to settings", "settings", "preferences",
+                "companion controls", "open controls", "open menu", "more options",
                 "सेटिंग्स खोलो", "सेटिंग्ज उघडा", "सेटिंग्स", "सेटिंग्ज"
             )
         ) {
@@ -335,9 +340,11 @@ object VoiceCommandRouter {
         if (matchesAny(
                 normalized,
                 "describe surroundings", "describe scene", "what is around me", "around me",
-                "what's in front of me", "what is in front of me",
-                "आसपास क्या है", "मेरे सामने क्या है", "सामने क्या है",
-                "माझ्यासमोर काय आहे", "समोर काय आहे", "आजूबाजूला काय आहे", "samne kya hai"
+                "what's in front of me", "what is in front of me", "what there front me", "front me",
+                "see in front", "describe room", "room layout",
+                "आसपास क्या है", "मेरे सामने क्या है", "सामने क्या है", "मेरे सामने क्या",
+                "माझ्यासमोर काय आहे", "माझ्या समोर काय आहे", "माझ्या समोर काय आहे बघ",
+                "समोर काय आहे", "समोर काय आहे बघ", "आजूबाजूला काय आहे", "samne kya hai"
             )
         ) {
             return VoiceCommandIntent.DescribeSurroundings
@@ -414,7 +421,21 @@ object VoiceCommandRouter {
             return VoiceCommandIntent.Help
         }
 
+        if (isLiveKnowledgeQuery(normalized)) {
+            return VoiceCommandIntent.LiveKnowledgeQuestion(trimmed)
+        }
+
         return VoiceCommandIntent.FreeformAssistantQuestion(trimmed)
+    }
+
+    private fun isLiveKnowledgeQuery(normalized: String): Boolean {
+        return matchesAny(
+            normalized,
+            "prime minister", "president", "chief minister", "weather", "temperature",
+            "forecast", "news today", "latest news", "stock price", "score",
+            "प्रधानमंत्री", "राष्ट्रपति", "मौसम", "ताजा खबर",
+            "पंतप्रधान", "राष्ट्रपती", "हवामान", "बातम्या"
+        )
     }
 
     private fun extractNavigationDestination(normalized: String): String? {
@@ -428,11 +449,11 @@ object VoiceCommandRouter {
         }
 
         val englishPrefixes = listOf(
-            "can you navigate me to ", "please navigate me to ", "navigate me to ",
+            "can you navigate me to ", "please navigate me to ", "navigate me to ", "navigate me ",
             "can you navigate to ", "please navigate to ", "navigate to ",
-            "can you take me to ", "please take me to ", "take me to ",
+            "can you take me to ", "please take me to ", "take me to ", "take me ",
             "get me directions to ", "directions to ", "route to ",
-            "walk me to ", "walk to ", "head to ", "go to "
+            "walk me to ", "walk me ", "walk to ", "head to ", "go to ", "go "
         )
         for (prefix in englishPrefixes) {
             val idx = normalized.indexOf(prefix)
@@ -440,17 +461,22 @@ object VoiceCommandRouter {
                 val raw = normalized.substring(idx + prefix.length).trim()
                 val cleaned = raw
                     .removePrefix("the ")
+                    .removePrefix("a ")
                     .removeSuffix(" please")
                     .removeSuffix(" now")
                     .trim()
                 if (cleaned.isNotBlank() && cleaned != "home" && cleaned != "settings" && cleaned != "somewhere") {
+                    if (cleaned.endsWith(" near")) {
+                        val place = cleaned.removeSuffix(" near").trim()
+                        if (place.isNotBlank()) return "$place near me"
+                    }
                     return cleaned
                 }
                 if (cleaned == "somewhere") return "__AMBIGUOUS__"
             }
         }
 
-        // Hindi natural navigation patterns ("मुझे नोबल हॉस्पिटल हड़पसर ले चलो" / "<place> जाना है")
+        // Hindi natural navigation patterns ("मुझे नोबल हॉस्पिटल हड़पसर ले चलो" / "मुझे नजदीक अस्पताल जाना है")
         val hindiLeadMarkers = listOf("मुझे ", "कृपया मुझे ")
         val hindiTrailMarkers = listOf(" ले चलो", " ले जाओ", " जाना है", " का रास्ता बताओ", " तक चलो", " की दिशा बताओ")
         for (trail in hindiTrailMarkers) {
@@ -468,7 +494,7 @@ object VoiceCommandRouter {
 
         // Marathi natural navigation patterns ("मला हडपसरमधील नोबल हॉस्पिटलमध्ये घेऊन चल")
         val marathiLeadMarkers = listOf("मला ", "कृपया मला ")
-        val marathiTrailMarkers = listOf(" घेऊन चल", " घेऊन जा", " ला जायचे आहे", " ला जायचे", " कडे ने", " चा रस्ता सांग", " पर्यंत चल")
+        val marathiTrailMarkers = listOf(" घेऊन चल", " घेऊन जा", " ला जायचे आहे", " ला जायचे", " ला जायचंय", " कडे ने", " चा रस्ता सांग", " पर्यंत चल")
         for (trail in marathiTrailMarkers) {
             if (normalized.endsWith(trail)) {
                 var body = normalized.removeSuffix(trail).trim()
