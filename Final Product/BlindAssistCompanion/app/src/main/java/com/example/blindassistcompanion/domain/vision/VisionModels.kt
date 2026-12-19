@@ -1,6 +1,7 @@
 package com.example.blindassistcompanion.domain.vision
 
 import android.net.Uri
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import kotlinx.coroutines.flow.StateFlow
 
 enum class HorizontalZone(val englishLabel: String) {
@@ -104,7 +105,8 @@ data class VisualAiResponse(
     val providerLabel: String,
     val latencyMs: Long,
     val initLatencyMs: Long?,
-    val backendUsed: String
+    val backendUsed: String,
+    val responseLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN
 )
 
 interface OfflineVisualAiEngine {
@@ -114,7 +116,12 @@ interface OfflineVisualAiEngine {
     suspend fun importModelFromUri(uri: Uri): Result<GemmaModelInfo>
     suspend fun askVisualQuestion(
         imageBytes: ByteArray,
-        englishPrompt: String
+        englishPrompt: String,
+        responseLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN
     ): Result<VisualAiResponse>
+    suspend fun askTextQuestion(
+        prompt: String,
+        responseLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN
+    ): Result<VisualAiResponse> = Result.failure(UnsupportedOperationException("Text-only inference unavailable."))
     fun unload()
 }

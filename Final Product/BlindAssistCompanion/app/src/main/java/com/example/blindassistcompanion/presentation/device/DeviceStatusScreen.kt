@@ -41,6 +41,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,16 +76,21 @@ fun DeviceStatusScreen(
     val gemmaInfo by viewModel.gemmaModelInfo.collectAsState()
     val cloudLimits by viewModel.cloudLimits.collectAsState()
     val cloudLedger by viewModel.cloudLedger.collectAsState()
+    val gemmaBenchmarkOutput by viewModel.gemmaBenchmarkOutput.collectAsState()
+    val isGemmaBenchmarkRunning by viewModel.isGemmaBenchmarkRunning.collectAsState()
     DeviceStatusContent(
         uiState = uiState,
         runtimeMetrics = metrics,
         gemmaModelInfo = gemmaInfo,
         cloudLimits = cloudLimits,
         cloudLedger = cloudLedger,
+        gemmaBenchmarkOutput = gemmaBenchmarkOutput,
+        isGemmaBenchmarkRunning = isGemmaBenchmarkRunning,
         onToggleSampleMode = viewModel::setSampleTestMode,
         onSelectCameraSource = viewModel::selectCameraSource,
         onConnectCamera = viewModel::connectCamera,
         onDisconnectCamera = viewModel::disconnectCamera,
+        onRunGemmaBenchmark = { q, isGk -> viewModel.runGemmaBenchmarkTest(q, isGk) },
         onNavigateToSpeechDiagnostics = onNavigateToSpeechDiagnostics,
         onNavigateBack = onNavigateBack
     )
@@ -99,10 +107,13 @@ fun DeviceStatusContent(
         CloudGovernancePolicy.currentDayKey(),
         CloudGovernancePolicy.currentMonthKey()
     ),
+    gemmaBenchmarkOutput: String = "Not run yet.",
+    isGemmaBenchmarkRunning: Boolean = false,
     onToggleSampleMode: (Boolean) -> Unit,
     onSelectCameraSource: (CameraSourceType) -> Unit = {},
     onConnectCamera: () -> Unit,
     onDisconnectCamera: () -> Unit,
+    onRunGemmaBenchmark: (String, Boolean) -> Unit = { _, _ -> },
     onNavigateToSpeechDiagnostics: () -> Unit = {},
     onNavigateBack: () -> Unit
 ) {
@@ -238,32 +249,6 @@ fun DeviceStatusContent(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { onSelectCameraSource(CameraSourceType.PHONE_CAMERAX) },
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(
-                                text = "Phone Cam",
-                                color = if (uiState.cameraSourceType == CameraSourceType.PHONE_CAMERAX) Color(0xFF80B8A8) else Color.White,
-                                fontSize = 12.sp
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { onSelectCameraSource(CameraSourceType.ESP32_WIFI) },
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(
-                                text = "ESP32-S3",
-                                color = if (uiState.cameraSourceType == CameraSourceType.ESP32_WIFI) Color(0xFF80B8A8) else Color.White,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -356,6 +341,81 @@ fun DeviceStatusContent(
                     ) {
                         Text("Open Speech & Audio Diagnostics", color = Color.White)
                     }
+                }
+            }
+
+            // Stage 4.1 Developer Gemma Benchmark Card (no microphone required)
+            val benchPrompts = remember {
+                listOf(
+                    "Describe my surroundings." to false,
+                    "What is in front of me?" to false,
+                    "What colour is this object?" to false,
+                    "Describe the shirt I am holding." to false,
+                    "What pattern does this kurta have?" to false,
+                    "Read this handwritten sentence." to false,
+                    "What is written on this signboard?" to false,
+                    "What else is next to it in the image?" to false,
+                    "What is the capital of Maharashtra?" to true
+                )
+            }
+            var promptIndex by remember { mutableIntStateOf(0) }
+            val (selectedQuestion, isGk) = benchPrompts[promptIndex]
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFF2C2C3C), RoundedCornerShape(20.dp)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF13131D)),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Offline Gemma Benchmark (No Mic)",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Prompt ${promptIndex + 1}/9 (${if (isGk) "Text-Only GK" else "Fresh Camera Frame"}): \"$selectedQuestion\"",
+                        color = Color(0xFF80B8A8),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { promptIndex = (promptIndex + 1) % benchPrompts.size },
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("Next Prompt", color = Color.White, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = { onRunGemmaBenchmark(selectedQuestion, isGk) },
+                            enabled = !isGemmaBenchmarkRunning,
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF80B8A8),
+                                contentColor = Color(0xFF142822)
+                            )
+                        ) {
+                            Text(
+                                text = if (isGemmaBenchmarkRunning) "Running..." else "Run Test",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Text(
+                        text = gemmaBenchmarkOutput,
+                        color = Color(0xFFB5BAC9),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
                 }
             }
         }

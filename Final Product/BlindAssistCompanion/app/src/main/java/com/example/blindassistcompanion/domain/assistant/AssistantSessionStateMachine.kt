@@ -479,6 +479,7 @@ class AssistantSessionStateMachine(
             var listeningInactivityMs = 0L
             var awaitingNavigationDestination = false
             var pendingRecognizedUtterance: HybridSpeechResult? = null
+            var lastTurnWasVisual = false
             // In Automatic Multilingual Mode, do not lock initial session greeting to a stale manual locale like Hindi.
             var sessionLocale = unifiedLanguageManager.beginSessionLocale()
             _lastDetectedLocale.value = sessionLocale
@@ -760,6 +761,7 @@ class AssistantSessionStateMachine(
                         LocalizedAssistiveMessages.assistantReady(intent.targetLocale)
                     }
                     is VoiceCommandIntent.DescribeSurroundings -> {
+                        lastTurnWasVisual = true
                         val visualRes = handleVisualQuestionWithLocale(recognized.transcript, activeLocale, isOnline)
                         responseSpeechLocale = visualRes.second
                         visualRes.first
@@ -999,11 +1001,26 @@ class AssistantSessionStateMachine(
                     is VoiceCommandIntent.FreeformAssistantQuestion -> {
                         val localQuick = handleGeneralNonVisualQuestion(intent.question, activeLocale)
                         if (localQuick != null) {
+                            lastTurnWasVisual = false
                             localQuick
-                        } else {
+                        } else if (isVisualCameraQuestion(intent.question, lastTurnWasVisual)) {
+                            lastTurnWasVisual = true
                             val visualRes = handleVisualQuestionWithLocale(intent.question, activeLocale, isOnline)
                             responseSpeechLocale = visualRes.second
                             visualRes.first
+                        } else {
+                            lastTurnWasVisual = false
+                            val coordinator = visualPipelineCoordinator
+                            if (coordinator != null) {
+                                val gkRes = coordinator.answerGeneralQuestion(intent.question, activeLocale, isOnline)
+                                responseSpeechLocale = gkRes.preferredSpeechLocale
+                                gkRes.spokenText
+                            } else {
+                                handleVisualQuestionWithLocale(intent.question, activeLocale, isOnline).let {
+                                    responseSpeechLocale = it.second
+                                    it.first
+                                }
+                            }
                         }
                     }
                 }
@@ -1063,6 +1080,23 @@ class AssistantSessionStateMachine(
             speechRecognitionManager.stopActiveRecognition()
             bluetoothControlHandler?.stopAssistiveMediaSession()
         }
+    }
+
+    private fun isVisualCameraQuestion(question: String, hadRecentVisualTurn: Boolean): Boolean {
+        val q = question.lowercase()
+        val hasVisualWords = listOf(
+            "see", "front", "look", "around", "describe", "camera", "object", "color", "colour",
+            "read", "text", "board", "sign", "label", "person", "who is", "wearing", "photo",
+            "shirt", "kurta", "dress", "cloth", "pattern", "stripe", "button", "cupboard", "room",
+            "handwriting", "writing", "holding", "this", "there", "table", "chair", "bottle", "door",
+            "सामने", "क्या है", "देखो", "रंग", "पढ़", "कपड़", "शर्ट", "कुर्ता", "अलमारी", "कमरा", "लिखा", "हाथ",
+            "समोर", "काय आहे", "बघ", "वाच", "कापड", "कपडे", "रंग", "लिहिले"
+        ).any { q.contains(it) }
+        if (hasVisualWords) return true
+        if (hadRecentVisualTurn && listOf("it", "that", "more", "detail", "again", "else", "वह", "उसका", "इसमें", "त्याचा", "अजून").any { q.contains(it) }) {
+            return true
+        }
+        return false
     }
 
     private fun handleGeneralNonVisualQuestion(question: String, locale: SupportedTtsLocale): String? {

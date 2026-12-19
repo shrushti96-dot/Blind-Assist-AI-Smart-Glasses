@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.blindassistcompanion.data.performance.SystemResourceGovernor
+import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.vision.GemmaModelInfo
 import com.example.blindassistcompanion.domain.vision.GemmaModelStatus
 import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
@@ -146,11 +147,33 @@ class GemmaVisualAiEngine @Inject constructor(
                     tempFile.delete()
                 }
 
+                var autoInitMs: Long? = null
+                val (canInitNow, blockReason) = resourceGovernor.canLoadHeavyVisualModel()
+                if (canInitNow) {
+                    _modelInfo.value = GemmaModelInfo(
+                        status = GemmaModelStatus.LOADING,
+                        filePath = destFile.absolutePath,
+                        actualBytes = totalBytes,
+                        verifiedSha256 = computedSha
+                    )
+                    val initStart = System.nanoTime()
+                    val initRes = tryInitializeEngine(destFile)
+                    if (initRes.isSuccess) {
+                        autoInitMs = ((System.nanoTime() - initStart) / 1_000_000L).coerceAtLeast(1L)
+                        Log.d(TAG, "Auto-initialized Gemma after import in ${autoInitMs}ms [${activeBackendLabel}]")
+                    } else {
+                        Log.w(TAG, "Post-import auto-init skipped: ${initRes.exceptionOrNull()?.message}")
+                    }
+                } else {
+                    Log.w(TAG, "Post-import auto-init deferred due to memory/thermal guard: $blockReason")
+                }
+
                 val readyInfo = GemmaModelInfo(
                     status = GemmaModelStatus.READY,
                     filePath = destFile.absolutePath,
                     actualBytes = totalBytes,
-                    verifiedSha256 = computedSha
+                    verifiedSha256 = computedSha,
+                    initLatencyMs = autoInitMs
                 )
                 _modelInfo.value = readyInfo
                 Log.d(TAG, "Verified & persisted Gemma-4-E2B-it.litertlm ($totalBytes bytes)")
@@ -169,12 +192,41 @@ class GemmaVisualAiEngine @Inject constructor(
 
     override suspend fun askVisualQuestion(
         imageBytes: ByteArray,
-        englishPrompt: String
-    ): Result<VisualAiResponse> = withContext(Dispatchers.IO) {
+        englishPrompt: String,
+        responseLocale: SupportedTtsLocale
+    ): Result<VisualAiResponse> {
         if (imageBytes.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("Camera image is empty."))
+            return Result.failure(IllegalArgumentException("Camera image is empty."))
         }
+        return runGemmaConversation(
+            imageBytes = imageBytes,
+            prompt = englishPrompt,
+            responseLocale = responseLocale,
+            isVisual = true
+        )
+    }
 
+    override suspend fun askTextQuestion(
+        prompt: String,
+        responseLocale: SupportedTtsLocale
+    ): Result<VisualAiResponse> {
+        if (prompt.isBlank()) {
+            return Result.failure(IllegalArgumentException("Question text is empty."))
+        }
+        return runGemmaConversation(
+            imageBytes = null,
+            prompt = prompt,
+            responseLocale = responseLocale,
+            isVisual = false
+        )
+    }
+
+    private suspend fun runGemmaConversation(
+        imageBytes: ByteArray?,
+        prompt: String,
+        responseLocale: SupportedTtsLocale,
+        isVisual: Boolean
+    ): Result<VisualAiResponse> = withContext(Dispatchers.IO) {
         modelMutex.withLock {
             refreshModelStatus()
             val info = _modelInfo.value
@@ -207,25 +259,35 @@ class GemmaVisualAiEngine @Inject constructor(
             val activeEngine = engine
                 ?: return@withContext Result.failure(IllegalStateException("Gemma engine unavailable."))
 
+            val languageInstruction = when (responseLocale) {
+                SupportedTtsLocale.EN_IN -> "Respond in 1 to 2 short natural English sentences."
+                SupportedTtsLocale.HI_IN -> "Respond strictly in 1 to 2 clear, natural Hindi sentences using Devanagari script."
+                SupportedTtsLocale.MR_IN -> "Respond strictly in 1 to 2 clear, natural Marathi sentences using Devanagari script."
+            }
+            val systemPrompt = if (isVisual) {
+                "You are NeuroEdge, a calm, conversational visual companion for a blind person. " +
+                    "$languageInstruction Using ONLY what is clearly visible in this fresh camera image, " +
+                    "cover objects, colors, clothing types/patterns/buttons, room layout, or legible signs/handwriting as asked. " +
+                    "Never invent unseen items, exact physical meter distances, strangers' identities, prices, or safety guarantees. " +
+                    "If lighting or focus prevents reading or seeing clearly, state that honestly."
+            } else {
+                "You are NeuroEdge, a calm, accurate, offline-capable voice companion for a blind person. " +
+                    "$languageInstruction Answer concisely and honestly; if current live weather, news, or real-time facts are required, say internet access is needed."
+            }
+
             val inferStart = System.nanoTime()
             return@withContext try {
                 val convConfig = ConversationConfig(
-                    systemInstruction = Contents.of(
-                        "You are NeuroEdge, a calm, conversational visual companion for a blind person. " +
-                            "Respond directly in 1 to 2 short natural sentences using ONLY what is clearly visible in this fresh camera image. " +
-                            "Cover objects, colors, clothing types/patterns/buttons, room layout, or legible signs/handwriting as asked. " +
-                            "Never invent unseen items, exact physical meter distances, strangers' identities, prices, or safety guarantees. " +
-                            "If lighting or focus prevents reading or seeing clearly, say you couldn't see it clearly."
-                    ),
+                    systemInstruction = Contents.of(systemPrompt),
                     samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.25, seed = 42)
                 )
                 val text = activeEngine.createConversation(convConfig).use { conv ->
-                    val reply = conv.sendMessage(
-                        Contents.of(
-                            Content.ImageBytes(imageBytes),
-                            Content.Text(englishPrompt)
-                        )
-                    )
+                    val inputContents = if (imageBytes != null && imageBytes.isNotEmpty()) {
+                        Contents.of(Content.ImageBytes(imageBytes), Content.Text(prompt))
+                    } else {
+                        Contents.of(Content.Text(prompt))
+                    }
+                    val reply = conv.sendMessage(inputContents)
                     reply.contents.contents
                         .filterIsInstance<Content.Text>()
                         .joinToString(separator = "") { it.text }
@@ -238,14 +300,15 @@ class GemmaVisualAiEngine @Inject constructor(
                     gemmaInferMs = inferMs,
                     note = "Gemma-4-E2B-it ($activeBackendLabel)"
                 )
-                Log.d(TAG, "Gemma inference [${activeBackendLabel}] init=${initMs}ms infer=${inferMs}ms len=${text.length}")
+                Log.d(TAG, "Gemma inference [${activeBackendLabel}] locale=${responseLocale.tag} visual=$isVisual init=${initMs}ms infer=${inferMs}ms len=${text.length}")
                 Result.success(
                     VisualAiResponse(
                         answerEnglish = text,
                         providerLabel = "Gemma-4-E2B-it ($activeBackendLabel)",
                         latencyMs = inferMs,
                         initLatencyMs = initMs,
-                        backendUsed = activeBackendLabel
+                        backendUsed = activeBackendLabel,
+                        responseLocale = responseLocale
                     )
                 )
             } catch (t: Throwable) {

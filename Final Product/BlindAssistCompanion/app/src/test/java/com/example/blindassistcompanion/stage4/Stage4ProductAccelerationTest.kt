@@ -33,6 +33,10 @@ import com.example.blindassistcompanion.domain.speech.VoiceCommandRouter
 import com.example.blindassistcompanion.domain.speech.WhisperModelState
 import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
 import com.example.blindassistcompanion.domain.speech.WhisperSpeechLanguage
+import com.example.blindassistcompanion.domain.vision.GemmaModelInfo
+import com.example.blindassistcompanion.domain.vision.GemmaModelStatus
+import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
+import com.example.blindassistcompanion.domain.vision.VisualAiResponse
 import com.example.blindassistcompanion.presentation.sos.SosViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -270,6 +274,50 @@ class Stage4ProductAccelerationTest {
 
         assertTrue(spoken.any { it.contains("External wearable battery telemetry is unavailable.") })
         assertEquals(AssistantSessionState.STOPPED, sm.state.value)
+    }
+
+    @Test
+    fun `offline visual engine supports multilingual visual and text-only general knowledge contracts`() = runTest {
+        val fakeGemma = object : OfflineVisualAiEngine {
+            override val modelInfo = MutableStateFlow(GemmaModelInfo(status = GemmaModelStatus.READY))
+            override val isLoaded = true
+            override fun refreshModelStatus() {}
+            override suspend fun importModelFromUri(uri: android.net.Uri) = Result.success(modelInfo.value)
+            override suspend fun askVisualQuestion(
+                imageBytes: ByteArray,
+                englishPrompt: String,
+                responseLocale: SupportedTtsLocale
+            ) = Result.success(
+                VisualAiResponse(
+                    answerEnglish = "सामने एक नीली कुर्सी है।",
+                    providerLabel = "Gemma-4-E2B-it (GPU)",
+                    latencyMs = 420L,
+                    initLatencyMs = 800L,
+                    backendUsed = "GPU",
+                    responseLocale = responseLocale
+                )
+            )
+            override suspend fun askTextQuestion(
+                prompt: String,
+                responseLocale: SupportedTtsLocale
+            ) = Result.success(
+                VisualAiResponse(
+                    answerEnglish = "महाराष्ट्राची राजधानी मुंबई आहे.",
+                    providerLabel = "Gemma-4-E2B-it (GPU)",
+                    latencyMs = 310L,
+                    initLatencyMs = null,
+                    backendUsed = "GPU",
+                    responseLocale = responseLocale
+                )
+            )
+            override fun unload() {}
+        }
+
+        val hiVisual = fakeGemma.askVisualQuestion(byteArrayOf(1, 2, 3), "सामने क्या है", SupportedTtsLocale.HI_IN).getOrThrow()
+        assertEquals(SupportedTtsLocale.HI_IN, hiVisual.responseLocale)
+
+        val mrGk = fakeGemma.askTextQuestion("महाराष्ट्राची राजधानी काय", SupportedTtsLocale.MR_IN).getOrThrow()
+        assertEquals(SupportedTtsLocale.MR_IN, mrGk.responseLocale)
     }
 
     private class NoOpTts : TtsRepository {

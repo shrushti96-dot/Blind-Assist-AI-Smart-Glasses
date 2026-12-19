@@ -237,10 +237,15 @@ class VisualPipelineCoordinator @Inject constructor(
             } else {
                 " Previous visual turn context (only if relevant): ${recentVisualContext.joinToString(" | ")}."
             }
-            val englishPrompt = "Answer this question concisely in 1 or 2 plain natural sentences for a visually impaired person. " +
+            val langDirective = when (locale) {
+                SupportedTtsLocale.EN_IN -> "Answer concisely in 1 or 2 plain natural English sentences"
+                SupportedTtsLocale.HI_IN -> "Answer concisely in 1 or 2 natural Hindi sentences in Devanagari script"
+                SupportedTtsLocale.MR_IN -> "Answer concisely in 1 or 2 natural Marathi sentences in Devanagari script"
+            }
+            val visualPrompt = "$langDirective for a visually impaired person. " +
                 "State only what is clearly visible in this fresh image (room layout, objects, colors, clothing type/pattern, readable sign, or handwriting). " +
                 "Do not claim exact meter distances or route safety.$contextNote Question: \"$userQuestion\""
-            val gemmaRes = gemmaEngine.askVisualQuestion(frame.imageBytes, englishPrompt)
+            val gemmaRes = gemmaEngine.askVisualQuestion(frame.imageBytes, visualPrompt, locale)
             if (gemmaRes.isSuccess) {
                 val res = gemmaRes.getOrThrow()
                 if (recentVisualContext.size >= 2) recentVisualContext.removeFirst()
@@ -253,10 +258,9 @@ class VisualPipelineCoordinator @Inject constructor(
                     endToEndMs = e2eMs,
                     note = res.providerLabel
                 )
-                // Speak factual English output using en-IN TTS (no unvalidated offline translation invented).
                 return@withLock VisualPipelineExecutionResult(
                     spokenText = res.answerEnglish,
-                    preferredSpeechLocale = SupportedTtsLocale.EN_IN,
+                    preferredSpeechLocale = resolveSpokenLocaleForAnswer(res.answerEnglish, locale),
                     providerSummary = "${res.providerLabel} (${res.latencyMs} ms)"
                 )
             }
@@ -320,6 +324,85 @@ class VisualPipelineCoordinator @Inject constructor(
         }
         val combined = if (yoloSummary.isNotBlank()) "$prefix $yoloSummary" else prefix
         VisualPipelineExecutionResult(combined, locale, blockedCloudReason ?: "Gemma not imported")
+    }
+
+    suspend fun answerGeneralQuestion(
+        userQuestion: String,
+        locale: SupportedTtsLocale,
+        isOnline: Boolean
+    ): VisualPipelineExecutionResult = pipelineMutex.withLock {
+        val e2eStart = System.nanoTime()
+        gemmaEngine.refreshModelStatus()
+        if (gemmaEngine.modelInfo.value.status == GemmaModelStatus.READY) {
+            if (whisperEngine.loadedVariant.value != null && !whisperEngine.isTranscribing.value) {
+                whisperEngine.unloadModel()
+            }
+            if (objectDetector.isLoaded) {
+                objectDetector.unload()
+            }
+            val gemmaRes = gemmaEngine.askTextQuestion(userQuestion, locale)
+            if (gemmaRes.isSuccess) {
+                val res = gemmaRes.getOrThrow()
+                val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+                resourceGovernor.recordMeasurement(
+                    gemmaInitMs = res.initLatencyMs,
+                    gemmaInferMs = res.latencyMs,
+                    endToEndMs = e2eMs,
+                    note = "${res.providerLabel} (Text)"
+                )
+                return@withLock VisualPipelineExecutionResult(
+                    spokenText = res.answerEnglish,
+                    preferredSpeechLocale = resolveSpokenLocaleForAnswer(res.answerEnglish, locale),
+                    providerSummary = "${res.providerLabel} (${res.latencyMs} ms)"
+                )
+            }
+        }
+
+        if (isOnline && generativeAiRepository.isConfigured) {
+            val gate = cloudUsageRepository?.tryBeginGeminiVision(
+                CloudGovernancePolicy.fingerprintBytes(userQuestion.toByteArray(), "text-only")
+            ) ?: CloudGateDecision.Allowed
+            if (gate is CloudGateDecision.Allowed) {
+                val langName = when (locale) {
+                    SupportedTtsLocale.HI_IN -> "Hindi"
+                    SupportedTtsLocale.MR_IN -> "Marathi"
+                    SupportedTtsLocale.EN_IN -> "English"
+                }
+                val res = generativeAiRepository.askAssistant(
+                    ByteArray(0),
+                    "Answer concisely in 1 or 2 sentences in $langName. Question: \"$userQuestion\""
+                )
+                if (res.isSuccess) {
+                    cloudUsageRepository?.recordGeminiSuccess()
+                    val text = res.getOrThrow()
+                    return@withLock VisualPipelineExecutionResult(
+                        spokenText = text,
+                        preferredSpeechLocale = resolveSpokenLocaleForAnswer(text, locale),
+                        providerSummary = "Gemini Cloud (Text)"
+                    )
+                }
+            }
+        }
+
+        val fallbackMsg = when (locale) {
+            SupportedTtsLocale.EN_IN -> "Offline Gemma model is not imported yet, so general offline questions require importing Gemma or an internet key."
+            SupportedTtsLocale.HI_IN -> "ऑफलाइन जेम्मा मॉडल अभी इम्पोर्ट नहीं हुआ है, इसलिए सामान्य प्रश्नों के लिए जेम्मा इम्पोर्ट या इंटरनेट की आवश्यकता है।"
+            SupportedTtsLocale.MR_IN -> "ऑफलाइन जेम्मा मॉडेल अद्याप इम्पोर्ट केलेले नाही, त्यामुळे सामान्य प्रश्नांसाठी जेम्मा इम्पोर्ट किंवा इंटरनेट आवश्यक आहे."
+        }
+        VisualPipelineExecutionResult(fallbackMsg, locale, "Offline GK unavailable")
+    }
+
+    private fun resolveSpokenLocaleForAnswer(
+        answerText: String,
+        requestedLocale: SupportedTtsLocale
+    ): SupportedTtsLocale {
+        if (requestedLocale == SupportedTtsLocale.EN_IN) return SupportedTtsLocale.EN_IN
+        return if (UnifiedLanguageManager.hasSubstantialDevanagari(answerText)) {
+            requestedLocale
+        } else {
+            // Avoid forcing an ASCII English sentence through a Devanagari voice if the model replied in English.
+            SupportedTtsLocale.EN_IN
+        }
     }
 
     private suspend fun captureStillForOcrOrError(): CameraFrame? {

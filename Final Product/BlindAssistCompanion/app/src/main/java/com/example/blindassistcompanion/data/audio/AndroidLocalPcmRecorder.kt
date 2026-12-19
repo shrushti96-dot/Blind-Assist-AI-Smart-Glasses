@@ -544,8 +544,11 @@ class AndroidLocalPcmRecorder @Inject constructor(
 
                 val now = System.currentTimeMillis()
                 var sumSq = 0.0
+                var framePeak = 0
                 for (i in 0 until readSamples) {
                     val s = shortBuf[i]
+                    val absS = abs(s.toInt())
+                    if (absS > framePeak) framePeak = absS
                     ringBuffer[ringWritePos] = s
                     ringWritePos = (ringWritePos + 1) % ringCap
                     if (ringFilled < ringCap) ringFilled++
@@ -555,33 +558,40 @@ class AndroidLocalPcmRecorder @Inject constructor(
                 val rms = sqrt(sumSq / readSamples.toDouble())
                 val elapsed = now - monitorStartMs
 
-                // Adaptive speaker bleed baseline during first 260ms of playback
-                if (elapsed <= 260L && rms > 0.0) {
+                // Adaptive speaker bleed baseline during playback (longer window for Android TTS loudspeaker ramp-up)
+                val calibrationWindowMs = if (isBluetoothAudioConnected) 260L else 620L
+                if (elapsed <= calibrationWindowMs && rms > 0.0 && rms < 1_400.0) {
                     echoFloorSum += rms
                     echoFloorCount++
-                    echoFloorRms = (echoFloorSum / echoFloorCount.toDouble()).coerceIn(90.0, 900.0)
+                    echoFloorRms = (echoFloorSum / echoFloorCount.toDouble()).coerceIn(90.0, 950.0)
                 }
 
                 val bargeThreshold = if (isBluetoothAudioConnected) {
                     maxOf(380.0, echoFloorRms * 2.2)
                 } else {
-                    maxOf(880.0, echoFloorRms * 2.4)
+                    maxOf(920.0, echoFloorRms * 2.45)
                 }
+                val peakFloor = if (isBluetoothAudioConnected) 800 else 1_450
+                val requiredFrames = if (isBluetoothAudioConnected) 7 else 9
+                val strongFrames = if (isBluetoothAudioConnected) 5 else 6
 
-                if (rms >= bargeThreshold) {
+                if (rms >= bargeThreshold && framePeak >= peakFloor) {
                     if (sustainedBargeFrames == 0) onsetFirstMs = now
                     sustainedBargeFrames++
-                    val strongBarge = rms >= bargeThreshold * 1.75
-                    if (sustainedBargeFrames >= 7 || (sustainedBargeFrames >= 5 && strongBarge)) {
+                    val strongBarge = rms >= bargeThreshold * 1.65
+                    if (sustainedBargeFrames >= requiredFrames || (sustainedBargeFrames >= strongFrames && strongBarge)) {
                         bargeTriggered = true
                         lastBargeInLatencyMs = (now - onsetFirstMs).coerceAtLeast(20L)
                         Log.d(
                             "NeuroEdgeBargeIn",
-                            "Barge-in triggered! latency=${lastBargeInLatencyMs}ms rms=${rms.toInt()} thr=${bargeThreshold.toInt()} bt=$isBluetoothAudioConnected aec=${localAec?.enabled == true} ns=${localNs?.enabled == true}"
+                            "Barge-in triggered! latency=${lastBargeInLatencyMs}ms rms=${rms.toInt()} peak=$framePeak thr=${bargeThreshold.toInt()} floor=${echoFloorRms.toInt()} bt=$isBluetoothAudioConnected aec=${localAec?.enabled == true} ns=${localNs?.enabled == true}"
                         )
                         break
                     }
                 } else {
+                    if (!isBluetoothAudioConnected && elapsed > calibrationWindowMs && rms > 0.0 && rms < bargeThreshold * 0.85) {
+                        echoFloorRms = (echoFloorRms * 0.94 + rms * 0.06).coerceIn(90.0, 950.0)
+                    }
                     sustainedBargeFrames = 0
                 }
 

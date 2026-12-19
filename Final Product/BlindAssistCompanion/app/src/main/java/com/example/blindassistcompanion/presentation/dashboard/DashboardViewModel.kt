@@ -36,6 +36,7 @@ import com.example.blindassistcompanion.domain.speech.WhisperModelVariant
 import com.example.blindassistcompanion.domain.vision.GemmaModelInfo
 import com.example.blindassistcompanion.domain.vision.ObstacleAlertMonitor
 import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
+import com.example.blindassistcompanion.domain.vision.VisualPipelineCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -204,7 +205,8 @@ class DashboardViewModel @Inject constructor(
     private val resourceGovernor: SystemResourceGovernor,
     private val cloudUsageRepository: CloudUsageRepository,
     private val obstacleAlertMonitor: ObstacleAlertMonitor,
-    private val unifiedLanguageManager: UnifiedLanguageManager
+    private val unifiedLanguageManager: UnifiedLanguageManager,
+    private val visualPipelineCoordinator: VisualPipelineCoordinator
 ) : ViewModel() {
 
     val runtimeMetrics: StateFlow<Stage3RuntimeMetrics> = resourceGovernor.metrics
@@ -212,6 +214,11 @@ class DashboardViewModel @Inject constructor(
     val cloudLimits: StateFlow<CloudQuotaLimits> = cloudUsageRepository.limits
     val cloudLedger: StateFlow<CloudUsageLedger> = cloudUsageRepository.ledger
     val isObstacleMonitoring: StateFlow<Boolean> = obstacleAlertMonitor.isMonitoring
+
+    private val _gemmaBenchmarkOutput = MutableStateFlow("Not run yet.")
+    val gemmaBenchmarkOutput = _gemmaBenchmarkOutput.asStateFlow()
+    private val _isGemmaBenchmarkRunning = MutableStateFlow(false)
+    val isGemmaBenchmarkRunning = _isGemmaBenchmarkRunning.asStateFlow()
 
     private val _sceneState = MutableStateFlow<SceneDescriptionState>(SceneDescriptionState.Idle)
     val sceneState = _sceneState.asStateFlow()
@@ -473,6 +480,43 @@ class DashboardViewModel @Inject constructor(
 
     fun resetSceneState() {
         _sceneState.value = SceneDescriptionState.Idle
+    }
+
+    fun runGemmaBenchmarkTest(
+        question: String,
+        isGeneralKnowledge: Boolean = false,
+        locale: SupportedTtsLocale = unifiedLanguageManager.resolveInteractionLocale()
+    ) {
+        if (_isGemmaBenchmarkRunning.value) return
+        viewModelScope.launch {
+            _isGemmaBenchmarkRunning.value = true
+            _gemmaBenchmarkOutput.value = "Running Gemma on fresh frame for: \"$question\"..."
+            try {
+                val res = if (isGeneralKnowledge) {
+                    visualPipelineCoordinator.answerGeneralQuestion(
+                        userQuestion = question,
+                        locale = locale,
+                        isOnline = speechRecognitionManager.refreshConnectivity()
+                    )
+                } else {
+                    visualPipelineCoordinator.answerVisualQuestionFromFreshFrame(
+                        userQuestion = question,
+                        locale = locale,
+                        isOnline = speechRecognitionManager.refreshConnectivity()
+                    )
+                }
+                val snap = resourceGovernor.sampleSystemSnapshot(res.providerSummary)
+                val summary = "[${res.providerSummary} | ${res.preferredSpeechLocale.tag} | PSS=${snap.processPssKb}kB | Free=${snap.availPhysicalRamMb}MB | Thermal=${snap.thermalStatusLabel}]\nQ: $question\nA: ${res.spokenText}"
+                android.util.Log.d("NeuroEdgeGemmaBench", summary)
+                _gemmaBenchmarkOutput.value = summary
+            } catch (t: Throwable) {
+                val err = "Benchmark failed: ${t.localizedMessage}"
+                android.util.Log.e("NeuroEdgeGemmaBench", err, t)
+                _gemmaBenchmarkOutput.value = err
+            } finally {
+                _isGemmaBenchmarkRunning.value = false
+            }
+        }
     }
 
     private data class CameraSnapshot(

@@ -39,9 +39,12 @@ const char* AP_PASS  = "neuroedge123";
 #define HREF_GPIO_NUM    2
 #define PCLK_GPIO_NUM   15
 #define USER_LED_GPIO    3
+#define IR_LED_GPIO     47
 
 WebServer server(80);
 bool cameraReady = false;
+framesize_t currentFrameSize = FRAMESIZE_XGA;
+uint32_t lastStaReconnectMs = 0;
 
 static bool initCamera() {
   camera_config_t config;
@@ -97,9 +100,12 @@ void handleHealth() {
   String json = "{";
   json += "\"board\":\"DFR1154-v1.1\",";
   json += "\"sensor\":\"OV3660\",";
+  json += "\"psram_found\":" + String(psramFound() ? "true" : "false") + ",";
   json += "\"camera_ready\":" + String(cameraReady ? "true" : "false") + ",";
   json += "\"uptime_ms\":" + String(millis()) + ",";
   json += "\"free_psram\":" + String(ESP.getFreePsram()) + ",";
+  json += "\"sta_ip\":\"" + WiFi.localIP().toString() + "\",";
+  json += "\"ap_ip\":\"" + WiFi.softAPIP().toString() + "\",";
   json += "\"rssi\":" + String(WiFi.isConnected() ? WiFi.RSSI() : 0);
   json += "}";
   server.send(200, "application/json", json);
@@ -110,10 +116,15 @@ void handleCapture() {
     server.send(503, "text/plain", "OV3660 camera uninitialized");
     return;
   }
-  const bool highStill = server.hasArg("still");
+  const framesize_t desiredSize = server.hasArg("still") ? FRAMESIZE_SXGA : FRAMESIZE_VGA;
   sensor_t* s = esp_camera_sensor_get();
-  if (s != nullptr) {
-    s->set_framesize(s, highStill ? FRAMESIZE_SXGA : FRAMESIZE_VGA);
+  if (s != nullptr && currentFrameSize != desiredSize) {
+    s->set_framesize(s, desiredSize);
+    currentFrameSize = desiredSize;
+    // Flush queued stale buffer so the next captured JPEG reflects the updated resolution
+    if (camera_fb_t* stale = esp_camera_fb_get()) {
+      esp_camera_fb_return(stale);
+    }
   }
 
   camera_fb_t* fb = esp_camera_fb_get();
@@ -131,8 +142,11 @@ void setup() {
   Serial.begin(115200);
   pinMode(USER_LED_GPIO, OUTPUT);
   digitalWrite(USER_LED_GPIO, LOW);
+  pinMode(IR_LED_GPIO, OUTPUT);
+  digitalWrite(IR_LED_GPIO, LOW);
 
   cameraReady = initCamera();
+  currentFrameSize = psramFound() ? FRAMESIZE_XGA : FRAMESIZE_VGA;
 
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
@@ -151,10 +165,19 @@ void setup() {
   server.on("/capture", HTTP_GET, handleCapture);
   server.begin();
 
+  Serial.printf("NeuroEdge DFR1154 ready: cam=%d psram=%u sta=%s ap=%s\n",
+                cameraReady ? 1 : 0,
+                ESP.getFreePsram(),
+                WiFi.localIP().toString().c_str(),
+                WiFi.softAPIP().toString().c_str());
   digitalWrite(USER_LED_GPIO, cameraReady ? HIGH : LOW);
 }
 
 void loop() {
   server.handleClient();
+  if (WiFi.status() != WL_CONNECTED && (millis() - lastStaReconnectMs) >= 15000UL) {
+    lastStaReconnectMs = millis();
+    WiFi.reconnect();
+  }
   delay(2);
 }
