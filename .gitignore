@@ -4,6 +4,7 @@
 local.properties
 .gradle/
 .kotlin/
+.pio/
 build/
 *.apk
 *.aab
