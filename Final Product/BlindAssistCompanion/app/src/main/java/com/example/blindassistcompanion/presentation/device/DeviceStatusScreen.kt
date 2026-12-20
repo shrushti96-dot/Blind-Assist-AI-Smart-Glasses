@@ -193,7 +193,7 @@ fun DeviceStatusContent(
                 detail = when (uiState.cameraSourceType) {
                     CameraSourceType.PHONE_CAMERAX -> "Redmi rear CameraX development source active on demand."
                     CameraSourceType.SAMPLE_IMAGE -> "Development sample-image source selected."
-                    CameraSourceType.ESP32_WIFI -> "DFRobot ESP32-S3 OV3660 local Wi-Fi transport pending Stage 4 integration."
+                    CameraSourceType.ESP32_WIFI -> "DFRobot ESP32-S3 OV3660 local Wi-Fi HTTP camera (${uiState.cameraFpsLabel})."
                 }
             )
             StatusInfoCard(

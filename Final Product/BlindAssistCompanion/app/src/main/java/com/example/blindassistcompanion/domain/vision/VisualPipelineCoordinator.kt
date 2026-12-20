@@ -5,6 +5,8 @@ import com.example.blindassistcompanion.domain.cloud.CloudGateDecision
 import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
 import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.model.CameraFrame
+import com.example.blindassistcompanion.domain.model.CameraQualityProfile
+import com.example.blindassistcompanion.domain.model.ImageLightingClass
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
@@ -51,7 +53,7 @@ class VisualPipelineCoordinator @Inject constructor(
     suspend fun detectObjectsFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
         pipelineMutex.withLock {
             val e2eStart = System.nanoTime()
-            val frame = captureFreshFrameOrError(locale)
+            val frame = captureFreshFrameOrError(CameraQualityProfile.BALANCED)
                 ?: return@withLock VisualPipelineExecutionResult(
                     spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
                     preferredSpeechLocale = locale,
@@ -175,7 +177,7 @@ class VisualPipelineCoordinator @Inject constructor(
     suspend fun identifyColorFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
         pipelineMutex.withLock {
             val e2eStart = System.nanoTime()
-            val frame = captureFreshFrameOrError(locale)
+            val frame = captureFreshFrameOrError(CameraQualityProfile.BALANCED)
                 ?: return@withLock VisualPipelineExecutionResult(
                     spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
                     preferredSpeechLocale = locale,
@@ -213,12 +215,27 @@ class VisualPipelineCoordinator @Inject constructor(
         isOnline: Boolean
     ): VisualPipelineExecutionResult = pipelineMutex.withLock {
         val e2eStart = System.nanoTime()
-        val frame = captureFreshFrameOrError(locale)
+        val frame = captureFreshFrameOrError(CameraQualityProfile.DETAILED)
             ?: return@withLock VisualPipelineExecutionResult(
                 spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
                 preferredSpeechLocale = locale,
                 providerSummary = "Camera unavailable"
             )
+        val fallbackNotice = localizedFallbackNotice(cameraRepository.consumeSourceFallbackEvent(), locale)
+        val lighting = ImageQualityAnalyzer.analyzeJpegOrBitmapBytes(frame.imageBytes)
+        if (lighting != null) {
+            if (lighting.lightingClass == ImageLightingClass.LOW_LIGHT) {
+                cameraRepository.configureEsp32LowLight(true)
+            } else if (lighting.lightingClass == ImageLightingClass.SEVERELY_LIMITED) {
+                val warn = ImageQualityAnalyzer.localizedWarning(lighting.lightingClass, locale)!!
+                val prefix = if (fallbackNotice != null) "$fallbackNotice " else ""
+                return@withLock VisualPipelineExecutionResult(
+                    spokenText = "$prefix$warn",
+                    preferredSpeechLocale = locale,
+                    providerSummary = "Visibility severely limited (luma=${lighting.meanLuminance.toInt()})"
+                )
+            }
+        }
         val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
 
         // 1. Prefer offline Gemma-4-E2B-it when imported & verified.
@@ -258,8 +275,12 @@ class VisualPipelineCoordinator @Inject constructor(
                     endToEndMs = e2eMs,
                     note = res.providerLabel
                 )
+                val lightCaution = if (lighting?.lightingClass == ImageLightingClass.LOW_LIGHT) {
+                    " " + (ImageQualityAnalyzer.localizedWarning(ImageLightingClass.LOW_LIGHT, locale) ?: "")
+                } else ""
+                val fallbackPrefix = if (fallbackNotice != null) "$fallbackNotice " else ""
                 return@withLock VisualPipelineExecutionResult(
-                    spokenText = res.answerEnglish,
+                    spokenText = "$fallbackPrefix${res.answerEnglish}$lightCaution".trim(),
                     preferredSpeechLocale = resolveSpokenLocaleForAnswer(res.answerEnglish, locale),
                     providerSummary = "${res.providerLabel} (${res.latencyMs} ms)"
                 )
@@ -406,15 +427,26 @@ class VisualPipelineCoordinator @Inject constructor(
     }
 
     private suspend fun captureStillForOcrOrError(): CameraFrame? {
-        val res = cameraRepository.captureHighResStill()
+        val res = cameraRepository.captureFrameForProfile(CameraQualityProfile.READING)
         val frame = res.getOrNull() ?: return null
         return if (frame.imageBytes.isEmpty()) null else frame
     }
 
-    private suspend fun captureFreshFrameOrError(locale: SupportedTtsLocale): CameraFrame? {
-        val res = cameraRepository.captureLatestFrame()
+    private suspend fun captureFreshFrameOrError(
+        profile: CameraQualityProfile = CameraQualityProfile.BALANCED
+    ): CameraFrame? {
+        val res = cameraRepository.captureFrameForProfile(profile)
         val frame = res.getOrNull() ?: return null
         return if (frame.imageBytes.isEmpty()) null else frame
+    }
+
+    private fun localizedFallbackNotice(rawEvent: String?, locale: SupportedTtsLocale): String? {
+        if (rawEvent.isNullOrBlank()) return null
+        return when (locale) {
+            SupportedTtsLocale.EN_IN -> "Glasses camera disconnected; using phone camera."
+            SupportedTtsLocale.HI_IN -> "चश्मे का कैमरा डिस्कनेक्ट हो गया है, फोन कैमरा उपयोग हो रहा है।"
+            SupportedTtsLocale.MR_IN -> "चष्म्याचा कॅमेरा डिस्कनेक्ट झाला आहे, फोन कॅमेरा वापरला जात आहे."
+        }
     }
 
     private fun formatDetections(objects: List<DetectedObject>, locale: SupportedTtsLocale): String {

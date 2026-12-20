@@ -6,6 +6,44 @@ enum class CameraSourceType {
     SAMPLE_IMAGE
 }
 
+enum class Esp32LifecycleState(val label: String) {
+    STANDBY("Standby"),
+    CONNECTING("Connecting"),
+    INITIALIZING("Initializing"),
+    READY("Ready"),
+    CAPTURING("Capturing"),
+    LOW_LIGHT("Low Light"),
+    DISCONNECTED("Disconnected"),
+    ERROR("Error")
+}
+
+enum class CameraQualityProfile(
+    val wireName: String,
+    val targetWidth: Int,
+    val targetHeight: Int
+) {
+    PERFORMANCE("performance", 640, 480),
+    BALANCED("balanced", 800, 600),
+    READING("reading", 1600, 1200),
+    DETAILED("detailed", 2048, 1536)
+}
+
+enum class ImageLightingClass(val label: String) {
+    ADEQUATE("Adequate lighting"),
+    LOW_LIGHT("Low light"),
+    SEVERELY_LIMITED("Severely limited visibility")
+}
+
+data class ImageQualityAssessment(
+    val lightingClass: ImageLightingClass,
+    val meanLuminance: Float,
+    val contrastStdDev: Float,
+    val clippedHighlightFraction: Float,
+    val darkFraction: Float,
+    val sharpnessScore: Float,
+    val isUsableForVision: Boolean
+)
+
 sealed class CameraConnectionState {
     data object Disconnected : CameraConnectionState()
     data object Connecting : CameraConnectionState()
@@ -21,7 +59,9 @@ data class CameraFrame(
     val receivedAtEpochMs: Long,
     val sourceType: CameraSourceType,
     val isTestSample: Boolean,
-    val rotationDegrees: Int = 0
+    val rotationDegrees: Int = 0,
+    val sequenceNumber: Long? = null,
+    val qualityProfile: CameraQualityProfile = CameraQualityProfile.BALANCED
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

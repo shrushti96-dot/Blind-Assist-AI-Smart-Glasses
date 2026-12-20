@@ -6,7 +6,9 @@ import com.example.blindassistcompanion.data.camera.PhoneCameraSource
 import com.example.blindassistcompanion.data.camera.SampleImageCameraSource
 import com.example.blindassistcompanion.domain.model.CameraConnectionState
 import com.example.blindassistcompanion.domain.model.CameraFrame
+import com.example.blindassistcompanion.domain.model.CameraQualityProfile
 import com.example.blindassistcompanion.domain.model.CameraSourceType
+import com.example.blindassistcompanion.domain.model.Esp32LifecycleState
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.CameraSource
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +62,16 @@ class CameraRepositoryImpl(
     private val _isSampleMode = MutableStateFlow(initialSourceType == CameraSourceType.SAMPLE_IMAGE)
     override val isSampleMode: StateFlow<Boolean> = _isSampleMode.asStateFlow()
 
+    private val _sourceFallbackEvent = MutableStateFlow<String?>(null)
+    override val sourceFallbackEvent: StateFlow<String?> = _sourceFallbackEvent.asStateFlow()
+
+    override val esp32LifecycleState: StateFlow<Esp32LifecycleState> =
+        (esp32Source as? Esp32HttpCameraSource)?.lifecycleState
+            ?: MutableStateFlow(Esp32LifecycleState.DISCONNECTED).asStateFlow()
+
+    @Volatile
+    private var userPreferredEsp32: Boolean = false
+
     private var observerJobs: List<Job> = emptyList()
 
     init {
@@ -92,6 +104,7 @@ class CameraRepositoryImpl(
 
     override suspend fun selectSource(sourceType: CameraSourceType): Result<Unit> {
         val current = _activeSourceType.value
+        userPreferredEsp32 = (sourceType == CameraSourceType.ESP32_WIFI)
         if (current != sourceType) {
             sourceFor(current).disconnect()
             _activeSourceType.value = sourceType
@@ -102,66 +115,129 @@ class CameraRepositoryImpl(
     }
 
     override suspend fun connect(): Result<Unit> {
-        val source = sourceFor(_activeSourceType.value)
-        val result = source.connect()
-        syncSnapshotFrom(source)
-        return result
+        val active = sourceFor(_activeSourceType.value)
+        val res = active.connect()
+        syncSnapshotFrom(active)
+        return res
     }
 
     override suspend fun disconnect(): Result<Unit> {
-        val source = sourceFor(_activeSourceType.value)
-        val result = source.disconnect()
-        syncSnapshotFrom(source)
-        return result
+        val active = sourceFor(_activeSourceType.value)
+        val res = active.disconnect()
+        syncSnapshotFrom(active)
+        return res
     }
 
-    override suspend fun captureLatestFrame(): Result<CameraFrame> {
+    override suspend fun beginAssistiveCameraSession(): Result<CameraSourceType> {
+        if (_activeSourceType.value == CameraSourceType.SAMPLE_IMAGE) {
+            return Result.success(CameraSourceType.SAMPLE_IMAGE)
+        }
+        val espRes = esp32Source.connect()
+        if (espRes.isSuccess) {
+            userPreferredEsp32 = true
+            if (_activeSourceType.value != CameraSourceType.ESP32_WIFI) {
+                _activeSourceType.value = CameraSourceType.ESP32_WIFI
+                _isSampleMode.value = false
+                attachToActiveSource(esp32Source)
+            } else {
+                syncSnapshotFrom(esp32Source)
+            }
+            return Result.success(CameraSourceType.ESP32_WIFI)
+        }
+
+        // Honest explicit announcement if user expected external glasses camera
+        if (userPreferredEsp32) {
+            _sourceFallbackEvent.value = "Glasses camera disconnected. Switching to phone camera fallback."
+        }
+        if (phoneCameraSource != null) {
+            if (_activeSourceType.value != CameraSourceType.PHONE_CAMERAX) {
+                _activeSourceType.value = CameraSourceType.PHONE_CAMERAX
+                _isSampleMode.value = false
+                attachToActiveSource(phoneCameraSource)
+            }
+            phoneCameraSource.connect()
+            syncSnapshotFrom(phoneCameraSource)
+            return Result.success(CameraSourceType.PHONE_CAMERAX)
+        }
+        return Result.failure(espRes.exceptionOrNull() ?: IllegalStateException("Camera unavailable"))
+    }
+
+    override suspend fun endAssistiveCameraSession(): Result<Unit> {
+        if (_activeSourceType.value == CameraSourceType.ESP32_WIFI ||
+            esp32LifecycleState.value != Esp32LifecycleState.DISCONNECTED
+        ) {
+            esp32Source.disconnect()
+        }
+        if (_activeSourceType.value == CameraSourceType.PHONE_CAMERAX) {
+            phoneCameraSource?.disconnect()
+        }
+        return Result.success(Unit)
+    }
+
+    override suspend fun configureEsp32LowLight(enabled: Boolean): Result<Unit> {
+        val http = esp32Source as? Esp32HttpCameraSource ?: return Result.success(Unit)
+        if (_activeSourceType.value != CameraSourceType.ESP32_WIFI) return Result.success(Unit)
+        return http.configureLowLight(enabled)
+    }
+
+    override fun consumeSourceFallbackEvent(): String? {
+        val msg = _sourceFallbackEvent.value
+        _sourceFallbackEvent.value = null
+        return msg
+    }
+
+    override suspend fun captureLatestFrame(): Result<CameraFrame> =
+        captureFrameForProfile(CameraQualityProfile.BALANCED)
+
+    override suspend fun captureHighResStill(): Result<CameraFrame> =
+        captureFrameForProfile(CameraQualityProfile.READING)
+
+    override suspend fun captureFrameForProfile(profile: CameraQualityProfile): Result<CameraFrame> {
         val activeType = _activeSourceType.value
         val activeSource = sourceFor(activeType)
-        if (activeType == CameraSourceType.ESP32_WIFI &&
-            activeSource.connectionState.value !is CameraConnectionState.Connected &&
-            phoneCameraSource != null
-        ) {
-            // Ensure disconnected optional ESP32 hardware never blocks local phone-camera vision.
-            selectSource(CameraSourceType.PHONE_CAMERAX)
-            if (phoneCameraSource.connectionState.value !is CameraConnectionState.Connected) {
-                phoneCameraSource.connect()
+        if (activeType == CameraSourceType.ESP32_WIFI) {
+            if (activeSource.connectionState.value !is CameraConnectionState.Connected) {
+                val reconn = activeSource.connect()
+                if (reconn.isFailure && phoneCameraSource != null) {
+                    _sourceFallbackEvent.value = "Glasses camera disconnected. Switching to phone camera fallback."
+                    _activeSourceType.value = CameraSourceType.PHONE_CAMERAX
+                    _isSampleMode.value = false
+                    attachToActiveSource(phoneCameraSource)
+                    if (phoneCameraSource.connectionState.value !is CameraConnectionState.Connected) {
+                        phoneCameraSource.connect()
+                    }
+                    val fbRes = phoneCameraSource.captureFrameForProfile(profile)
+                    syncSnapshotFrom(phoneCameraSource)
+                    return fbRes
+                }
             }
-            val result = phoneCameraSource.captureFrame()
-            syncSnapshotFrom(phoneCameraSource)
-            return result
+            val espCapture = activeSource.captureFrameForProfile(profile)
+            if (espCapture.isSuccess) {
+                syncSnapshotFrom(activeSource)
+                return espCapture
+            }
+            if (phoneCameraSource != null) {
+                _sourceFallbackEvent.value = "Glasses camera connection lost. Switching to phone camera fallback."
+                _activeSourceType.value = CameraSourceType.PHONE_CAMERAX
+                _isSampleMode.value = false
+                attachToActiveSource(phoneCameraSource)
+                if (phoneCameraSource.connectionState.value !is CameraConnectionState.Connected) {
+                    phoneCameraSource.connect()
+                }
+                val fbRes = phoneCameraSource.captureFrameForProfile(profile)
+                syncSnapshotFrom(phoneCameraSource)
+                return fbRes
+            }
+            syncSnapshotFrom(activeSource)
+            return espCapture
         }
+
         if (activeType == CameraSourceType.PHONE_CAMERAX &&
             activeSource.connectionState.value !is CameraConnectionState.Connected
         ) {
             activeSource.connect()
         }
-        val result = activeSource.captureFrame()
-        syncSnapshotFrom(activeSource)
-        return result
-    }
-
-    override suspend fun captureHighResStill(): Result<CameraFrame> {
-        val activeType = _activeSourceType.value
-        val activeSource = sourceFor(activeType)
-        if (activeType == CameraSourceType.ESP32_WIFI &&
-            activeSource.connectionState.value !is CameraConnectionState.Connected &&
-            phoneCameraSource != null
-        ) {
-            selectSource(CameraSourceType.PHONE_CAMERAX)
-            if (phoneCameraSource.connectionState.value !is CameraConnectionState.Connected) {
-                phoneCameraSource.connect()
-            }
-            val result = phoneCameraSource.captureHighResStill()
-            syncSnapshotFrom(phoneCameraSource)
-            return result
-        }
-        if (activeType == CameraSourceType.PHONE_CAMERAX &&
-            activeSource.connectionState.value !is CameraConnectionState.Connected
-        ) {
-            activeSource.connect()
-        }
-        val result = activeSource.captureHighResStill()
+        val result = activeSource.captureFrameForProfile(profile)
         syncSnapshotFrom(activeSource)
         return result
     }

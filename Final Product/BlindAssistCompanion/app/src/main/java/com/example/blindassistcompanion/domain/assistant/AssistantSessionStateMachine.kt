@@ -503,6 +503,24 @@ class AssistantSessionStateMachine(
             var sessionLocale = unifiedLanguageManager.beginSessionLocale()
             _lastDetectedLocale.value = sessionLocale
 
+            // Automatically connect ESP32-S3 glasses camera when available; announce fallback if lost
+            val sourceType = cameraRepository.beginAssistiveCameraSession().getOrNull()
+            if (sourceType == com.example.blindassistcompanion.domain.model.CameraSourceType.ESP32_WIFI) {
+                val camConnectedMsg = when (sessionLocale) {
+                    SupportedTtsLocale.EN_IN -> "Glasses camera connected."
+                    SupportedTtsLocale.HI_IN -> "चश्मे का कैमरा जुड़ गया है।"
+                    SupportedTtsLocale.MR_IN -> "चष्म्याचा कॅमेरा जोडला गेला आहे."
+                }
+                audioArbitrator.announce(AudioPriority.GENERAL_FEEDBACK, camConnectedMsg, sessionLocale, HapticCue.NONE)
+            } else if (cameraRepository.consumeSourceFallbackEvent() != null) {
+                val fallbackMsg = when (sessionLocale) {
+                    SupportedTtsLocale.EN_IN -> "Glasses camera disconnected. Using phone camera fallback."
+                    SupportedTtsLocale.HI_IN -> "चश्मे का कैमरा डिस्कनेक्ट है। फोन कैमरा उपयोग हो रहा है।"
+                    SupportedTtsLocale.MR_IN -> "चष्म्याचा कॅमेरा डिस्कनेक्ट आहे. फोन कॅमेरा वापरला जात आहे."
+                }
+                audioArbitrator.announce(AudioPriority.DEVICE_FAILURE, fallbackMsg, sessionLocale, HapticCue.ATTENTION)
+            }
+
             do {
                 val prefs = ttsPreferencesRepository.preferences.value
                 val autoDetect = prefs.autoDetectLanguage
@@ -1104,6 +1122,13 @@ class AssistantSessionStateMachine(
         } finally {
             speechRecognitionManager.stopActiveRecognition()
             bluetoothControlHandler?.stopAssistiveMediaSession()
+            if (obstacleAlertMonitor?.isMonitoring?.value != true) {
+                runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        cameraRepository.endAssistiveCameraSession()
+                    }
+                }
+            }
         }
     }
 

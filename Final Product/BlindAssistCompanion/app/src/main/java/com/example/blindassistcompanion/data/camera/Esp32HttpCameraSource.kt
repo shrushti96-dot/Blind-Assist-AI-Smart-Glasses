@@ -7,50 +7,71 @@ import android.net.nsd.NsdServiceInfo
 import android.util.Log
 import com.example.blindassistcompanion.domain.model.CameraConnectionState
 import com.example.blindassistcompanion.domain.model.CameraFrame
+import com.example.blindassistcompanion.domain.model.CameraQualityProfile
 import com.example.blindassistcompanion.domain.model.CameraSourceType
+import com.example.blindassistcompanion.domain.model.Esp32LifecycleState
 import com.example.blindassistcompanion.domain.repository.CameraSource
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 
 /**
- * Local Wi-Fi HTTP CameraSource for DFRobot ESP32-S3 AI Camera (DFR1154 v1.1 + OV3660).
- * Discovers "neuroedge-cam" automatically via mDNS (NsdManager) or SoftAP gateway (192.168.4.1),
- * captures JPEG stills with measured latency, and cleanly reports Disconnected/Error when absent
- * so CameraRepositoryImpl seamlessly falls back to PhoneCameraSource.
+ * Production local Wi-Fi HTTP CameraSource for DFRobot ESP32-S3 AI Camera (DFR1154 + OV3660).
+ * Uses X-NeuroEdge-Token auth, adaptive resolution profiles, heartbeat supervision,
+ * Wi-Fi socket binding (preserving cellular mobile data coexistence), and STANDBY power release.
  */
 @Singleton
 class Esp32HttpCameraSource @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val wifiConnector: Esp32WifiConnector
 ) : CameraSource {
 
     companion object {
         private const val TAG = "NeuroEdgeEsp32Cam"
+        private const val PREFS_NAME = "neuroedge_esp32_prefs"
+        private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_LAST_URL = "last_base_url"
+        private const val DEFAULT_TOKEN = "NEURO-DFR1154-LOCAL"
+        private const val HEADER_TOKEN = "X-NeuroEdge-Token"
         private const val SERVICE_TYPE = "_http._tcp."
         private const val SERVICE_PREFIX = "neuroedge-cam"
         private const val SOFT_AP_BASE_URL = "http://192.168.4.1"
+        private const val HEARTBEAT_INTERVAL_MS = 12_000L
     }
 
     override val sourceType: CameraSourceType = CameraSourceType.ESP32_WIFI
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(2_500L, TimeUnit.MILLISECONDS)
-        .readTimeout(4_000L, TimeUnit.MILLISECONDS)
+        .readTimeout(4_500L, TimeUnit.MILLISECONDS)
         .build()
 
     private val _connectionState = MutableStateFlow<CameraConnectionState>(CameraConnectionState.Disconnected)
     override val connectionState: StateFlow<CameraConnectionState> = _connectionState.asStateFlow()
+
+    private val _lifecycleState = MutableStateFlow(Esp32LifecycleState.DISCONNECTED)
+    val lifecycleState: StateFlow<Esp32LifecycleState> = _lifecycleState.asStateFlow()
 
     private val _latestFrame = MutableStateFlow<CameraFrame?>(null)
     override val latestFrame: StateFlow<CameraFrame?> = _latestFrame.asStateFlow()
@@ -62,90 +83,233 @@ class Esp32HttpCameraSource @Inject constructor(
     override val measuredLatencyMs: StateFlow<Long?> = _measuredLatencyMs.asStateFlow()
 
     @Volatile
-    private var resolvedBaseUrl: String? = null
+    private var resolvedBaseUrl: String? = prefs.getString(KEY_LAST_URL, null)
+    @Volatile
+    private var lastFrameSeq: Long = -1L
+    private var heartbeatJob: Job? = null
+
+    private fun currentToken(): String = prefs.getString(KEY_AUTH_TOKEN, DEFAULT_TOKEN) ?: DEFAULT_TOKEN
+
+    private fun clientForWifi(): OkHttpClient {
+        val net = wifiConnector.boundWifiNetwork.value ?: return baseClient
+        return baseClient.newBuilder()
+            .socketFactory(net.socketFactory)
+            .build()
+    }
 
     override suspend fun connect(): Result<Unit> = withContext(Dispatchers.IO) {
         _connectionState.value = CameraConnectionState.Connecting
+        _lifecycleState.value = Esp32LifecycleState.CONNECTING
+
         val discovered = discoverEsp32BaseUrl()
         val candidates = listOfNotNull(discovered, resolvedBaseUrl, SOFT_AP_BASE_URL).distinct()
+        val client = clientForWifi()
 
         for (baseUrl in candidates) {
-            val ok = runCatching {
+            val healthOk = runCatching {
                 val req = Request.Builder().url("$baseUrl/health").get().build()
-                client.newCall(req).execute().use { resp -> resp.isSuccessful }
+                client.newCall(req).execute().use { it.isSuccessful }
             }.getOrDefault(false)
-            if (ok) {
-                resolvedBaseUrl = baseUrl
-                _connectionState.value = CameraConnectionState.Connected
-                Log.d(TAG, "Connected to ESP32-S3 DFR1154 at $baseUrl")
-                return@withContext Result.success(Unit)
+
+            if (healthOk) {
+                _lifecycleState.value = Esp32LifecycleState.INITIALIZING
+                val startedOk = runCatching {
+                    val startReq = Request.Builder()
+                        .url("$baseUrl/camera/start?profile=${CameraQualityProfile.BALANCED.wireName}")
+                        .addHeader(HEADER_TOKEN, currentToken())
+                        .post(ByteArray(0).toRequestBody(null))
+                        .build()
+                    client.newCall(startReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            parseAndApplyStatus(resp.body?.string())
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }.getOrDefault(false)
+
+                if (startedOk) {
+                    resolvedBaseUrl = baseUrl
+                    prefs.edit().putString(KEY_LAST_URL, baseUrl).apply()
+                    _connectionState.value = CameraConnectionState.Connected
+                    if (_lifecycleState.value == Esp32LifecycleState.INITIALIZING) {
+                        _lifecycleState.value = Esp32LifecycleState.READY
+                    }
+                    startHeartbeatLoop()
+                    Log.d(TAG, "Connected & awakened ESP32-S3 DFR1154 at $baseUrl")
+                    return@withContext Result.success(Unit)
+                }
             }
         }
 
         val errMsg = "ESP32-S3 AI Camera (neuroedge-cam) not reachable on local Wi-Fi."
         _connectionState.value = CameraConnectionState.Error(errMsg)
+        _lifecycleState.value = Esp32LifecycleState.DISCONNECTED
         Result.failure(IllegalStateException(errMsg))
     }
 
-    override suspend fun disconnect(): Result<Unit> {
+    override suspend fun disconnect(): Result<Unit> = withContext(Dispatchers.IO) {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        val url = resolvedBaseUrl
+        if (url != null) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$url/camera/stop")
+                    .addHeader(HEADER_TOKEN, currentToken())
+                    .post(ByteArray(0).toRequestBody(null))
+                    .build()
+                clientForWifi().newCall(req).execute().close()
+            }
+        }
         _connectionState.value = CameraConnectionState.Disconnected
+        _lifecycleState.value = Esp32LifecycleState.STANDBY
         _measuredFps.value = null
         _measuredLatencyMs.value = null
-        return Result.success(Unit)
+        Result.success(Unit)
     }
 
-    override suspend fun captureFrame(): Result<CameraFrame> = fetchJpegFrame(highRes = false)
+    override suspend fun captureFrame(): Result<CameraFrame> =
+        captureFrameForProfile(CameraQualityProfile.PERFORMANCE)
 
-    override suspend fun captureHighResStill(): Result<CameraFrame> = fetchJpegFrame(highRes = true)
+    override suspend fun captureHighResStill(): Result<CameraFrame> =
+        captureFrameForProfile(CameraQualityProfile.READING)
 
-    private suspend fun fetchJpegFrame(highRes: Boolean): Result<CameraFrame> = withContext(Dispatchers.IO) {
-        if (_connectionState.value !is CameraConnectionState.Connected || resolvedBaseUrl == null) {
-            val reconn = connect()
-            if (reconn.isFailure) {
-                return@withContext Result.failure(reconn.exceptionOrNull() ?: IllegalStateException("ESP32 camera disconnected."))
+    override suspend fun captureFrameForProfile(profile: CameraQualityProfile): Result<CameraFrame> =
+        withContext(Dispatchers.IO) {
+            if (_connectionState.value !is CameraConnectionState.Connected || resolvedBaseUrl == null) {
+                val reconn = connect()
+                if (reconn.isFailure) {
+                    return@withContext Result.failure(
+                        reconn.exceptionOrNull() ?: IllegalStateException("ESP32 camera disconnected.")
+                    )
+                }
+            }
+            val baseUrl = resolvedBaseUrl
+                ?: return@withContext Result.failure(IllegalStateException("ESP32 base URL unavailable."))
+            val endpoint = "$baseUrl/capture?profile=${profile.wireName}"
+
+            return@withContext try {
+                _lifecycleState.value = Esp32LifecycleState.CAPTURING
+                val reqStartNs = System.nanoTime()
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .addHeader(HEADER_TOKEN, currentToken())
+                    .get()
+                    .build()
+
+                clientForWifi().newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("ESP32 HTTP ${resp.code}")
+                    }
+                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    if (bytes.isEmpty()) {
+                        throw IllegalStateException("Empty JPEG payload from ESP32")
+                    }
+                    val frameSeq = resp.header("X-Frame-Seq")?.toLongOrNull()
+                    if (frameSeq != null && frameSeq == lastFrameSeq && lastFrameSeq > 0L) {
+                        throw IllegalStateException("Stale duplicate ESP32 frame sequence #$frameSeq")
+                    }
+                    if (frameSeq != null) lastFrameSeq = frameSeq
+
+                    val camStateHdr = resp.header("X-Camera-State")
+                    if (camStateHdr == "LOW_LIGHT") {
+                        _lifecycleState.value = Esp32LifecycleState.LOW_LIGHT
+                    } else {
+                        _lifecycleState.value = Esp32LifecycleState.READY
+                    }
+
+                    val nowMs = System.currentTimeMillis()
+                    val latencyMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(1L)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    val w = bounds.outWidth.coerceAtLeast(profile.targetWidth)
+                    val h = bounds.outHeight.coerceAtLeast(profile.targetHeight)
+
+                    val frame = CameraFrame(
+                        imageBytes = bytes,
+                        width = w,
+                        height = h,
+                        capturedAtEpochMs = nowMs - (latencyMs / 2L),
+                        receivedAtEpochMs = nowMs,
+                        sourceType = CameraSourceType.ESP32_WIFI,
+                        isTestSample = false,
+                        sequenceNumber = frameSeq,
+                        qualityProfile = profile
+                    )
+                    _latestFrame.value = frame
+                    _measuredLatencyMs.value = latencyMs
+                    _measuredFps.value = (1000f / latencyMs.coerceAtLeast(16L).toFloat()).coerceAtMost(30f)
+                    Result.success(frame)
+                }
+            } catch (t: Throwable) {
+                heartbeatJob?.cancel()
+                heartbeatJob = null
+                _connectionState.value = CameraConnectionState.Error(t.localizedMessage ?: "ESP32 connection lost.")
+                _lifecycleState.value = Esp32LifecycleState.DISCONNECTED
+                Result.failure(t)
             }
         }
-        val baseUrl = resolvedBaseUrl ?: return@withContext Result.failure(IllegalStateException("ESP32 base URL unavailable."))
-        val endpoint = if (highRes) "$baseUrl/capture?still=1" else "$baseUrl/capture"
 
-        return@withContext try {
-            val reqStartNs = System.nanoTime()
-            val req = Request.Builder().url(endpoint).get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("ESP32 HTTP ${resp.code}")
-                }
-                val bytes = resp.body?.bytes() ?: ByteArray(0)
-                if (bytes.isEmpty()) {
-                    throw IllegalStateException("Empty JPEG payload from ESP32")
-                }
-                val nowMs = System.currentTimeMillis()
-                val latencyMs = ((System.nanoTime() - reqStartNs) / 1_000_000L).coerceAtLeast(1L)
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                val w = bounds.outWidth.coerceAtLeast(1)
-                val h = bounds.outHeight.coerceAtLeast(1)
-
-                val frame = CameraFrame(
-                    imageBytes = bytes,
-                    width = w,
-                    height = h,
-                    capturedAtEpochMs = nowMs - (latencyMs / 2L),
-                    receivedAtEpochMs = nowMs,
-                    sourceType = CameraSourceType.ESP32_WIFI,
-                    isTestSample = false
-                )
-                _latestFrame.value = frame
-                _measuredLatencyMs.value = latencyMs
-                Result.success(frame)
+    suspend fun configureLowLight(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val baseUrl = resolvedBaseUrl ?: return@withContext Result.failure(IllegalStateException("ESP32 disconnected"))
+        return@withContext runCatching {
+            val flag = if (enabled) "1" else "0"
+            val req = Request.Builder()
+                .url("$baseUrl/camera/config?low_light=$flag")
+                .addHeader(HEADER_TOKEN, currentToken())
+                .post(ByteArray(0).toRequestBody(null))
+                .build()
+            clientForWifi().newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("Config HTTP ${resp.code}")
+                parseAndApplyStatus(resp.body?.string())
             }
-        } catch (t: Throwable) {
-            _connectionState.value = CameraConnectionState.Error(t.localizedMessage ?: "ESP32 connection lost.")
-            Result.failure(t)
         }
     }
 
-    private suspend fun discoverEsp32BaseUrl(): String? = withTimeoutOrNull(1_800L) {
+    private fun startHeartbeatLoop() {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (isActive && _connectionState.value is CameraConnectionState.Connected) {
+                delay(HEARTBEAT_INTERVAL_MS)
+                val url = resolvedBaseUrl ?: break
+                val alive = runCatching {
+                    val req = Request.Builder()
+                        .url("$url/status")
+                        .addHeader(HEADER_TOKEN, currentToken())
+                        .get()
+                        .build()
+                    clientForWifi().newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            parseAndApplyStatus(resp.body?.string())
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }.getOrDefault(false)
+
+                if (!alive) {
+                    _connectionState.value = CameraConnectionState.Error("ESP32 heartbeat lost.")
+                    _lifecycleState.value = Esp32LifecycleState.DISCONNECTED
+                    break
+                }
+            }
+        }
+    }
+
+    private fun parseAndApplyStatus(jsonStr: String?) {
+        if (jsonStr.isNullOrBlank()) return
+        runCatching {
+            val obj = JSONObject(jsonStr)
+            val stateName = obj.optString("state", "READY")
+            _lifecycleState.value = runCatching { Esp32LifecycleState.valueOf(stateName) }
+                .getOrDefault(Esp32LifecycleState.READY)
+        }
+    }
+
+    private suspend fun discoverEsp32BaseUrl(): String? = withTimeoutOrNull(1_600L) {
         suspendCancellableCoroutine { cont ->
             val nsd = runCatching { context.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
             if (nsd == null) {

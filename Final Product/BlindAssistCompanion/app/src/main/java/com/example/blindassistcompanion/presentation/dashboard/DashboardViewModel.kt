@@ -1,8 +1,10 @@
 package com.example.blindassistcompanion.presentation.dashboard
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.blindassistcompanion.BuildConfig
+import com.example.blindassistcompanion.service.NeuroEdgeAssistiveService
 import com.example.blindassistcompanion.data.performance.Stage3RuntimeMetrics
 import com.example.blindassistcompanion.data.performance.SystemResourceGovernor
 import com.example.blindassistcompanion.domain.assistant.AssistantSessionState
@@ -38,6 +40,7 @@ import com.example.blindassistcompanion.domain.vision.ObstacleAlertMonitor
 import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
 import com.example.blindassistcompanion.domain.vision.VisualPipelineCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -191,6 +194,7 @@ data class DashboardUiState(
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val cameraRepository: CameraRepository,
     private val generativeAiRepository: GenerativeAiRepository,
     private val describeSurroundingsUseCase: DescribeSurroundingsUseCase,
@@ -229,6 +233,22 @@ class DashboardViewModel @Inject constructor(
                 when (evt) {
                     GlassesButtonEvent.MediaPlayPauseToggle -> askAiAssistant()
                     GlassesButtonEvent.MediaStop -> stopOrCancelAssistant()
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                assistantSessionStateMachine.state,
+                obstacleAlertMonitor.isMonitoring
+            ) { s, monitoring ->
+                monitoring || s == AssistantSessionState.LISTENING ||
+                    s == AssistantSessionState.PROCESSING ||
+                    s == AssistantSessionState.SPEAKING
+            }.collect { active ->
+                if (active) {
+                    NeuroEdgeAssistiveService.startSafely(appContext)
+                } else {
+                    NeuroEdgeAssistiveService.stopSafely(appContext)
                 }
             }
         }

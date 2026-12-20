@@ -4,6 +4,8 @@ import com.example.blindassistcompanion.data.performance.SystemResourceGovernor
 import com.example.blindassistcompanion.domain.audio.AudioArbitrator
 import com.example.blindassistcompanion.domain.audio.AudioPriority
 import com.example.blindassistcompanion.domain.audio.HapticCue
+import com.example.blindassistcompanion.domain.model.CameraQualityProfile
+import com.example.blindassistcompanion.domain.model.ImageLightingClass
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
@@ -142,6 +144,8 @@ class ObstacleAlertMonitor @Inject constructor(
         audioArbitrator.announce(AudioPriority.ASSISTANT_RESPONSE, startMsg, locale, HapticCue.LISTENING_START)
 
         monitorJob = scope.launch {
+            var lastLightingWarnMs = 0L
+            var lowLightBoostSent = false
             try {
                 while (isActive && _isMonitoring.value) {
                     val activeLocale = unifiedLanguageManager.resolveInteractionLocale()
@@ -160,7 +164,15 @@ class ObstacleAlertMonitor @Inject constructor(
                         break
                     }
 
-                    val frameRes = cameraRepository.captureLatestFrame()
+                    val frameRes = cameraRepository.captureFrameForProfile(CameraQualityProfile.PERFORMANCE)
+                    cameraRepository.consumeSourceFallbackEvent()?.let {
+                        val fbMsg = when (activeLocale) {
+                            SupportedTtsLocale.EN_IN -> "Glasses camera disconnected. Switched obstacle monitor to phone camera."
+                            SupportedTtsLocale.HI_IN -> "चश्मे का कैमरा डिस्कनेक्ट हो गया। फोन कैमरा से बाधा जांच चल रही है।"
+                            SupportedTtsLocale.MR_IN -> "चष्म्याचा कॅमेरा डिस्कनेक्ट झाला. फोन कॅमेऱ्याने तपासणी सुरू आहे."
+                        }
+                        audioArbitrator.announce(AudioPriority.DEVICE_FAILURE, fbMsg, activeLocale, HapticCue.ATTENTION)
+                    }
                     val frame = frameRes.getOrNull()
                     if (frame == null || frame.imageBytes.isEmpty()) {
                         audioArbitrator.announce(
@@ -170,6 +182,28 @@ class ObstacleAlertMonitor @Inject constructor(
                             HapticCue.ATTENTION
                         )
                         break
+                    }
+
+                    val nowMs = System.currentTimeMillis()
+                    val lighting = ImageQualityAnalyzer.analyzeJpegOrBitmapBytes(frame.imageBytes)
+                    if (lighting != null && lighting.lightingClass != ImageLightingClass.ADEQUATE) {
+                        if (!lowLightBoostSent) {
+                            lowLightBoostSent = true
+                            cameraRepository.configureEsp32LowLight(true)
+                        }
+                        if (lighting.lightingClass == ImageLightingClass.SEVERELY_LIMITED) {
+                            if (nowMs - lastLightingWarnMs >= 12_000L) {
+                                lastLightingWarnMs = nowMs
+                                val warn = ImageQualityAnalyzer.localizedWarning(lighting.lightingClass, activeLocale)!!
+                                _lastAlertSummary.value = warn
+                                audioArbitrator.announce(AudioPriority.OBSTACLE_WARNING, warn, activeLocale, HapticCue.ATTENTION)
+                            }
+                            delay(1_200L)
+                            continue
+                        }
+                    } else if (lowLightBoostSent) {
+                        lowLightBoostSent = false
+                        cameraRepository.configureEsp32LowLight(false)
                     }
 
                     val detRes = objectDetector.detectObjects(frame.imageBytes)
