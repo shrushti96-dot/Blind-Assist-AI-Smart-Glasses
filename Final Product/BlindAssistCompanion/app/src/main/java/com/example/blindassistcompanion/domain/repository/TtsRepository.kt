@@ -12,6 +12,9 @@ interface TtsRepository {
             speak(text)
         }
     }
+    suspend fun speakQueuedAndAwait(text: String, localeTag: String? = null, flushQueue: Boolean = false) {
+        speakAndAwait(text, localeTag)
+    }
     fun stop()
     fun shutdown()
 }

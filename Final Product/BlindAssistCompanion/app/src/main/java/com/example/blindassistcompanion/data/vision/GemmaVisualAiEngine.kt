@@ -1,9 +1,13 @@
 package com.example.blindassistcompanion.data.vision
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import com.example.blindassistcompanion.data.performance.SystemResourceGovernor
+import com.example.blindassistcompanion.domain.performance.PipelineProfiler
+import com.example.blindassistcompanion.domain.performance.PipelineStage
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.vision.GemmaModelInfo
 import com.example.blindassistcompanion.domain.vision.GemmaModelStatus
@@ -12,11 +16,13 @@ import com.example.blindassistcompanion.domain.vision.VisualAiResponse
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,12 +31,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.max
 
 /**
  * On-device Gemma-4-E2B-it multimodal runtime powered by Google LiteRT-LM 0.20.1.
@@ -54,6 +62,10 @@ class GemmaVisualAiEngine @Inject constructor(
     private val modelMutex = Mutex()
     private var engine: Engine? = null
     private var activeBackendLabel: String = "None"
+    @Volatile
+    private var activeConversation: Conversation? = null
+    @Volatile
+    private var hasMeasuredColdInfer: Boolean = false
 
     private val _modelInfo = MutableStateFlow(GemmaModelInfo())
     override val modelInfo: StateFlow<GemmaModelInfo> = _modelInfo.asStateFlow()
@@ -190,6 +202,40 @@ class GemmaVisualAiEngine @Inject constructor(
         }
     }
 
+    override suspend fun preInitializeInBackground(): Result<Unit> = withContext(Dispatchers.IO) {
+        modelMutex.withLock {
+            refreshModelStatus()
+            val info = _modelInfo.value
+            val modelFile = targetModelFile()
+            if (engine != null) return@withLock Result.success(Unit)
+            if (info.status != GemmaModelStatus.READY || !modelFile.exists()) {
+                return@withLock Result.failure(IllegalStateException("Gemma model not imported."))
+            }
+            val (allowed, reason) = resourceGovernor.canLoadHeavyVisualModel()
+            if (!allowed) {
+                return@withLock Result.failure(IllegalStateException(reason ?: "Memory/thermal guard deferred pre-init."))
+            }
+            _modelInfo.value = info.copy(status = GemmaModelStatus.LOADING)
+            val initStartNs = PipelineProfiler.nowNs()
+            val loaded = tryInitializeEngine(modelFile)
+            if (loaded.isFailure) {
+                val err = loaded.exceptionOrNull() ?: IllegalStateException("Gemma pre-init failed")
+                _modelInfo.value = info.copy(status = GemmaModelStatus.READY, errorMessage = err.message)
+                return@withLock Result.failure(err)
+            }
+            val initMs = PipelineProfiler.elapsedMsSince(initStartNs)
+            PipelineProfiler.record(PipelineStage.MODEL_INIT, initMs, isCold = true)
+            resourceGovernor.recordMeasurement(gemmaInitMs = initMs, note = "Gemma Pre-Init ($activeBackendLabel)")
+            _modelInfo.value = info.copy(status = GemmaModelStatus.READY, initLatencyMs = initMs)
+            Log.d(TAG, "Background pre-initialized Gemma-4-E2B-it in ${initMs}ms [$activeBackendLabel]")
+            Result.success(Unit)
+        }
+    }
+
+    override fun cancelActiveGeneration() {
+        runCatching { activeConversation?.cancelProcess() }
+    }
+
     override suspend fun askVisualQuestion(
         imageBytes: ByteArray,
         englishPrompt: String,
@@ -202,7 +248,29 @@ class GemmaVisualAiEngine @Inject constructor(
             imageBytes = imageBytes,
             prompt = englishPrompt,
             responseLocale = responseLocale,
-            isVisual = true
+            isVisual = true,
+            maxOutputTokens = 220,
+            onSentenceChunk = null
+        )
+    }
+
+    override suspend fun askVisualQuestionStreaming(
+        imageBytes: ByteArray,
+        englishPrompt: String,
+        responseLocale: SupportedTtsLocale,
+        maxOutputTokens: Int,
+        onSentenceChunk: suspend (String) -> Unit
+    ): Result<VisualAiResponse> {
+        if (imageBytes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Camera image is empty."))
+        }
+        return runGemmaConversation(
+            imageBytes = imageBytes,
+            prompt = englishPrompt,
+            responseLocale = responseLocale,
+            isVisual = true,
+            maxOutputTokens = maxOutputTokens,
+            onSentenceChunk = onSentenceChunk
         )
     }
 
@@ -217,7 +285,9 @@ class GemmaVisualAiEngine @Inject constructor(
             imageBytes = null,
             prompt = prompt,
             responseLocale = responseLocale,
-            isVisual = false
+            isVisual = false,
+            maxOutputTokens = 160,
+            onSentenceChunk = null
         )
     }
 
@@ -225,7 +295,9 @@ class GemmaVisualAiEngine @Inject constructor(
         imageBytes: ByteArray?,
         prompt: String,
         responseLocale: SupportedTtsLocale,
-        isVisual: Boolean
+        isVisual: Boolean,
+        maxOutputTokens: Int = 220,
+        onSentenceChunk: (suspend (String) -> Unit)? = null
     ): Result<VisualAiResponse> = withContext(Dispatchers.IO) {
         modelMutex.withLock {
             refreshModelStatus()
@@ -253,68 +325,200 @@ class GemmaVisualAiEngine @Inject constructor(
                     return@withContext Result.failure(err)
                 }
                 initMs = ((System.nanoTime() - initStart) / 1_000_000L).coerceAtLeast(1L)
+                PipelineProfiler.record(PipelineStage.MODEL_INIT, initMs, isCold = true)
                 _modelInfo.value = info.copy(status = GemmaModelStatus.READY, initLatencyMs = initMs)
             }
 
             val activeEngine = engine
                 ?: return@withContext Result.failure(IllegalStateException("Gemma engine unavailable."))
 
-            val languageInstruction = when (responseLocale) {
-                SupportedTtsLocale.EN_IN -> "Respond in 1 to 2 short natural English sentences."
-                SupportedTtsLocale.HI_IN -> "Respond strictly in 1 to 2 clear, natural Hindi sentences using Devanagari script."
-                SupportedTtsLocale.MR_IN -> "Respond strictly in 1 to 2 clear, natural Marathi sentences using Devanagari script."
-            }
-            val systemPrompt = if (isVisual) {
-                "You are NeuroEdge, a calm, conversational visual companion for a blind person. " +
-                    "$languageInstruction Using ONLY what is clearly visible in this fresh camera image, " +
-                    "cover objects, colors, clothing types/patterns/buttons, room layout, or legible signs/handwriting as asked. " +
-                    "Never invent unseen items, exact physical meter distances, strangers' identities, prices, or safety guarantees. " +
-                    "If lighting or focus prevents reading or seeing clearly, state that honestly."
+            val optimizedImage = if (imageBytes != null && imageBytes.isNotEmpty()) {
+                resizeJpegForVision(imageBytes)
             } else {
-                "You are NeuroEdge, a calm, accurate, offline-capable voice companion for a blind person. " +
-                    "$languageInstruction Answer concisely and honestly; if current live weather, news, or real-time facts are required, say internet access is needed."
+                null
             }
 
-            val inferStart = System.nanoTime()
+            val languageInstruction = when (responseLocale) {
+                SupportedTtsLocale.EN_IN -> "Respond naturally in crisp English."
+                SupportedTtsLocale.HI_IN ->
+                    "आपका उत्तर केवल सरल हिंदी और देवनागरी लिपि (उदाहरण: 'आपके सामने एक मेज और बाईं ओर दरवाजा है।') में ही होना चाहिए। अंग्रेजी में बिल्कुल न लिखें।"
+                SupportedTtsLocale.MR_IN ->
+                    "तुमचे उत्तर फक्त सोप्या मराठी भाषेत आणि देवनागरी लिपीत (उदाहरण: 'तुमच्या समोर एक टेबल आणि डाव्या बाजूला दरवाजा आहे.') द्या. इंग्रजीत अजिबात लिहू नका."
+            }
+            val systemPrompt = if (isVisual) {
+                "You are NeuroEdge, a clear visual assistant for a blind user. $languageInstruction " +
+                    "Use ONLY details clearly visible in this fresh image. Describe environment, objects ahead/left/right, " +
+                    "people or activities, furniture, garment type/colour/pattern, or readable text when relevant. " +
+                    "Never invent unseen objects, meter distances, identities, or claim route safety; state uncertainty honestly."
+            } else {
+                "You are NeuroEdge, a calm offline voice companion for a blind user. $languageInstruction " +
+                    "Keep answers concise (1 to 2 sentences); state honestly when live internet is needed."
+            }
+
+            val inferStartNs = PipelineProfiler.nowNs()
+            val isColdInfer = !hasMeasuredColdInfer
+            var firstTokenMs: Long? = null
+            var firstSentenceMs: Long? = null
             return@withContext try {
                 val convConfig = ConversationConfig(
                     systemInstruction = Contents.of(systemPrompt),
                     samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.25, seed = 42)
                 )
-                val text = activeEngine.createConversation(convConfig).use { conv ->
-                    val inputContents = if (imageBytes != null && imageBytes.isNotEmpty()) {
-                        Contents.of(Content.ImageBytes(imageBytes), Content.Text(prompt))
+                val fullText = activeEngine.createConversation(convConfig).use { conv ->
+                    activeConversation = conv
+                    val inputContents = if (optimizedImage != null && optimizedImage.isNotEmpty()) {
+                        Contents.of(Content.ImageBytes(optimizedImage), Content.Text(prompt))
                     } else {
                         Contents.of(Content.Text(prompt))
                     }
-                    val reply = conv.sendMessage(inputContents)
-                    reply.contents.contents
-                        .filterIsInstance<Content.Text>()
-                        .joinToString(separator = "") { it.text }
-                        .ifBlank { reply.toString() }
-                        .trim()
+                    val totalBuilder = StringBuilder()
+                    val sentenceBuf = StringBuilder()
+                    val thinkingOff = ThinkingConfig(false)
+
+                    conv.sendMessageAsync(
+                        inputContents,
+                        emptyMap(),
+                        null,
+                        null,
+                        null,
+                        Integer.valueOf(maxOutputTokens),
+                        thinkingOff
+                    ).collect { chunkMsg ->
+                        val rawPiece = chunkMsg.contents.contents
+                            .filterIsInstance<Content.Text>()
+                            .joinToString(separator = "") { it.text }
+                        if (rawPiece.isEmpty()) return@collect
+
+                        if (firstTokenMs == null) {
+                            firstTokenMs = PipelineProfiler.elapsedMsSince(inferStartNs)
+                            PipelineProfiler.record(PipelineStage.FIRST_TOKEN, firstTokenMs!!, isCold = isColdInfer)
+                        }
+
+                        // Support both delta emissions and cumulative snapshot emissions safely.
+                        val currentFull = totalBuilder.toString()
+                        val delta = if (currentFull.isNotEmpty() && rawPiece.startsWith(currentFull)) {
+                            rawPiece.substring(currentFull.length)
+                        } else {
+                            rawPiece
+                        }
+                        if (delta.isEmpty()) return@collect
+                        totalBuilder.append(delta)
+                        sentenceBuf.append(delta)
+
+                        if (onSentenceChunk != null) {
+                            while (true) {
+                                val nextSentence = extractSpeakableSentence(sentenceBuf) ?: break
+                                if (firstSentenceMs == null) {
+                                    firstSentenceMs = PipelineProfiler.elapsedMsSince(inferStartNs)
+                                    PipelineProfiler.record(PipelineStage.FIRST_SENTENCE, firstSentenceMs!!, isCold = isColdInfer)
+                                }
+                                onSentenceChunk.invoke(nextSentence)
+                            }
+                        }
+                    }
+
+                    val tail = sentenceBuf.toString().trim()
+                    if (tail.isNotEmpty() && onSentenceChunk != null) {
+                        if (firstSentenceMs == null) {
+                            firstSentenceMs = PipelineProfiler.elapsedMsSince(inferStartNs)
+                            PipelineProfiler.record(PipelineStage.FIRST_SENTENCE, firstSentenceMs!!, isCold = isColdInfer)
+                        }
+                        onSentenceChunk.invoke(tail)
+                    }
+                    totalBuilder.toString().trim()
                 }
-                val inferMs = ((System.nanoTime() - inferStart) / 1_000_000L).coerceAtLeast(1L)
+                activeConversation = null
+                hasMeasuredColdInfer = true
+
+                val inferMs = PipelineProfiler.elapsedMsSince(inferStartNs)
+                PipelineProfiler.record(PipelineStage.AI_INFER, inferMs, isCold = isColdInfer)
                 resourceGovernor.recordMeasurement(
                     gemmaInitMs = initMs,
                     gemmaInferMs = inferMs,
                     note = "Gemma-4-E2B-it ($activeBackendLabel)"
                 )
-                Log.d(TAG, "Gemma inference [${activeBackendLabel}] locale=${responseLocale.tag} visual=$isVisual init=${initMs}ms infer=${inferMs}ms len=${text.length}")
+                Log.d(
+                    TAG,
+                    "Gemma [$activeBackendLabel] locale=${responseLocale.tag} visual=$isVisual init=${initMs}ms ttfb=${firstTokenMs}ms firstSent=${firstSentenceMs}ms infer=${inferMs}ms len=${fullText.length}"
+                )
                 Result.success(
                     VisualAiResponse(
-                        answerEnglish = text,
+                        answerEnglish = fullText,
                         providerLabel = "Gemma-4-E2B-it ($activeBackendLabel)",
                         latencyMs = inferMs,
                         initLatencyMs = initMs,
                         backendUsed = activeBackendLabel,
-                        responseLocale = responseLocale
+                        responseLocale = responseLocale,
+                        firstTokenLatencyMs = firstTokenMs,
+                        firstSentenceLatencyMs = firstSentenceMs
                     )
                 )
             } catch (t: Throwable) {
+                activeConversation = null
                 Log.e(TAG, "Gemma inference error: ${t.localizedMessage}", t)
                 Result.failure(t)
             }
+        }
+    }
+
+    private fun extractSpeakableSentence(buf: StringBuilder): String? {
+        val text = buf.toString()
+        for (i in text.indices) {
+            val ch = text[i]
+            val isTerminator = (ch == '.' || ch == '?' || ch == '!' || ch == '।' || ch == '\n')
+            if (isTerminator && i >= 16) {
+                val nextIsBoundary = (i + 1 >= text.length) || text[i + 1].isWhitespace()
+                if (nextIsBoundary) {
+                    val sentence = text.substring(0, i + 1).trim()
+                    buf.delete(0, i + 1)
+                    if (sentence.isNotEmpty()) return sentence
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resizeJpegForVision(imageBytes: ByteArray, maxDim: Int = 768, quality: Int = 85): ByteArray {
+        val decodeStart = PipelineProfiler.nowNs()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        if (srcW <= 0 || srcH <= 0 || max(srcW, srcH) <= maxDim) {
+            return imageBytes
+        }
+        var sampleSize = 1
+        while (max(srcW / sampleSize, srcH / sampleSize) > maxDim * 2) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts) ?: return imageBytes
+        PipelineProfiler.record(PipelineStage.JPEG_DECODE, PipelineProfiler.elapsedMsSince(decodeStart), isCold = false)
+
+        val prepStart = PipelineProfiler.nowNs()
+        return try {
+            val curMax = max(decoded.width, decoded.height)
+            val targetBmp = if (curMax > maxDim) {
+                val scale = maxDim.toFloat() / curMax.toFloat()
+                val nw = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val nh = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, nw, nh, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+            val out = ByteArrayOutputStream(36 * 1024)
+            targetBmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            targetBmp.recycle()
+            PipelineProfiler.record(PipelineStage.IMAGE_PREPROCESS, PipelineProfiler.elapsedMsSince(prepStart), isCold = false)
+            out.toByteArray()
+        } catch (_: Throwable) {
+            runCatching { decoded.recycle() }
+            imageBytes
         }
     }
 
@@ -349,7 +553,7 @@ class GemmaVisualAiEngine @Inject constructor(
                     modelPath = modelFile.absolutePath,
                     backend = backends.first,
                     visionBackend = backends.second,
-                    maxNumTokens = 512,
+                    maxNumTokens = 1024,
                     maxNumImages = 1,
                     cacheDir = context.cacheDir.absolutePath
                 )

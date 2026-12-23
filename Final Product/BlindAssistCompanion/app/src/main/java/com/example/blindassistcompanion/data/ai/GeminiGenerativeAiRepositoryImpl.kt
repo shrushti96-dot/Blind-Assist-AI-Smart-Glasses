@@ -1,5 +1,6 @@
 package com.example.blindassistcompanion.data.ai
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.blindassistcompanion.BuildConfig
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
@@ -9,6 +10,7 @@ import com.google.ai.client.generativeai.type.generationConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import kotlin.math.max
 
 /**
  * Optional Gemini cloud vision assistant.
@@ -32,8 +34,8 @@ class GeminiGenerativeAiRepositoryImpl(
                 modelName = "gemini-2.5-flash-lite",
                 apiKey = apiKey,
                 generationConfig = generationConfig {
-                    maxOutputTokens = 60
-                    temperature = 0.4f
+                    maxOutputTokens = 200
+                    temperature = 0.3f
                 }
             )
         }
@@ -43,7 +45,7 @@ class GeminiGenerativeAiRepositoryImpl(
         val model = generativeModel
             ?: return@withContext Result.failure(IllegalStateException("Gemini cloud AI is not configured."))
         try {
-            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val bitmap = decodeBoundedBitmap(imageBytes)
                 ?: return@withContext Result.failure(IllegalArgumentException("Unable to decode camera image."))
 
             val prompt = """
@@ -80,7 +82,7 @@ class GeminiGenerativeAiRepositoryImpl(
             ?: return@withContext Result.failure(IllegalStateException("Gemini cloud AI is not configured."))
         try {
             val bitmap = if (imageBytes.isNotEmpty()) {
-                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+                decodeBoundedBitmap(imageBytes)
             } else {
                 null
             }
@@ -161,5 +163,17 @@ class GeminiGenerativeAiRepositoryImpl(
                 Result.failure(e)
             }
         }
+    }
+
+    private fun decodeBoundedBitmap(imageBytes: ByteArray): Bitmap? {
+        val raw = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return null
+        val maxSide = max(raw.width, raw.height)
+        if (maxSide <= 1024) return raw
+        val scale = 1024f / maxSide.toFloat()
+        val dstW = (raw.width * scale).toInt().coerceAtLeast(1)
+        val dstH = (raw.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(raw, dstW, dstH, true)
+        if (scaled !== raw) raw.recycle()
+        return scaled
     }
 }

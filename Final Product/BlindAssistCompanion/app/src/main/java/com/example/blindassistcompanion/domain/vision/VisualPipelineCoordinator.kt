@@ -7,6 +7,9 @@ import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.model.CameraFrame
 import com.example.blindassistcompanion.domain.model.CameraQualityProfile
 import com.example.blindassistcompanion.domain.model.ImageLightingClass
+import com.example.blindassistcompanion.domain.performance.PipelineProfiler
+import com.example.blindassistcompanion.domain.performance.PipelineStage
+import com.example.blindassistcompanion.domain.performance.StandaloneDiagnosticLog
 import com.example.blindassistcompanion.domain.repository.CameraRepository
 import com.example.blindassistcompanion.domain.repository.GenerativeAiRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
@@ -50,10 +53,16 @@ class VisualPipelineCoordinator @Inject constructor(
         recentVisualContext.clear()
     }
 
+    fun cancelActiveVisualGeneration() {
+        gemmaEngine.cancelActiveGeneration()
+    }
+
     suspend fun detectObjectsFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
         pipelineMutex.withLock {
             val e2eStart = System.nanoTime()
-            val frame = captureFreshFrameOrError(CameraQualityProfile.BALANCED)
+            val frame = cameraRepository.captureLatestMonitorFrame().getOrNull()
+                ?.takeIf { it.imageBytes.isNotEmpty() }
+                ?: captureFreshFrameOrError(CameraQualityProfile.PERFORMANCE)
                 ?: return@withLock VisualPipelineExecutionResult(
                     spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
                     preferredSpeechLocale = locale,
@@ -61,8 +70,10 @@ class VisualPipelineCoordinator @Inject constructor(
                 )
             val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
 
-            // Unload heavy Gemma before LiteRT detector if resident so 8 GB RAM stays well within budget.
-            if (gemmaEngine.isLoaded) gemmaEngine.unload()
+            val mem = resourceGovernor.sampleSystemSnapshot("LiteRT Fast Object Check")
+            if (gemmaEngine.isLoaded && (mem.isLowMemory || mem.availPhysicalRamMb < 1_450L)) {
+                gemmaEngine.unload()
+            }
 
             val detRes = objectDetector.detectObjects(frame.imageBytes)
             val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
@@ -96,16 +107,16 @@ class VisualPipelineCoordinator @Inject constructor(
     suspend fun readTextFromFreshFrame(locale: SupportedTtsLocale): VisualPipelineExecutionResult =
         pipelineMutex.withLock {
             val e2eStart = System.nanoTime()
-            var frame = captureStillForOcrOrError()
+            var frame = captureBestFrameForOcr()
                 ?: return@withLock VisualPipelineExecutionResult(
                     spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
                     preferredSpeechLocale = locale,
                     providerSummary = "Camera unavailable"
                 )
+            val fallbackNotice = localizedFallbackNotice(cameraRepository.consumeSourceFallbackEvent(), locale)
             val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
 
             var ocrRes = ocrEngine.recognizeText(frame.imageBytes)
-            // One bounded quality retry on high-res still if frame is blurry/exposed & empty
             val firstOcr = ocrRes.getOrNull()
             if (firstOcr != null && firstOcr.fullText.isBlank() && (firstOcr.isBlurryOrDark || firstOcr.isOverexposed)) {
                 val retryFrame = captureStillForOcrOrError()
@@ -136,6 +147,10 @@ class VisualPipelineCoordinator @Inject constructor(
                 endToEndMs = e2eMs,
                 note = "ML Kit OCR v2 (Still)"
             )
+            StandaloneDiagnosticLog.log(
+                "OCR_PIPE",
+                "src=${frame.sourceType} res=${frame.width}x${frame.height} chars=${ocr.fullText.length} sharp=${ocr.sharpnessScore.toInt()} e2e=${e2eMs}ms"
+            )
 
             if (ocr.fullText.isBlank()) {
                 val emptyReply = when {
@@ -150,9 +165,9 @@ class VisualPipelineCoordinator @Inject constructor(
                         SupportedTtsLocale.MR_IN -> "खूप अंधार आहे. कृपया चांगल्या प्रकाशात पुन्हा प्रयत्न करा."
                     }
                     ocr.isBlurryOrDark -> when (locale) {
-                        SupportedTtsLocale.EN_IN -> "The image looks blurry. Hold the phone steady about 30 centimeters from the text and try again."
-                        SupportedTtsLocale.HI_IN -> "तस्वीर धुंधली दिख रही है। कृपया कैमरा स्थिर रखकर फिर कोशिश करें।"
-                        SupportedTtsLocale.MR_IN -> "प्रतिमा अस्पष्ट दिसत आहे. कृपया कॅमेरा स्थिर धरून पुन्हा प्रयत्न करा."
+                        SupportedTtsLocale.EN_IN -> "The text looks blurry. Hold the camera steady 25 to 40 centimeters from the page in good light and try again."
+                        SupportedTtsLocale.HI_IN -> "टेक्स्ट धुंधला दिख रहा है। कृपया 25 से 40 सेंटीमीटर दूरी पर कैमरा स्थिर रखकर फिर कोशिश करें।"
+                        SupportedTtsLocale.MR_IN -> "मजकूर अस्पष्ट दिसत आहे. कृपया 25 ते 40 सेंटीमीटर अंतरावर कॅमेरा स्थिर धरून पुन्हा प्रयत्न करा."
                     }
                     else -> when (locale) {
                         SupportedTtsLocale.EN_IN -> "No clear printed text found in front of the camera."
@@ -160,7 +175,8 @@ class VisualPipelineCoordinator @Inject constructor(
                         SupportedTtsLocale.MR_IN -> "कॅमेऱ्यासमोर स्पष्ट वाचण्यायोग्य मजकूर आढळला नाही."
                     }
                 }
-                return@withLock VisualPipelineExecutionResult(emptyReply, locale, "ML Kit OCR (${ocr.latencyMs} ms)")
+                val withFallback = if (fallbackNotice != null) "$fallbackNotice $emptyReply" else emptyReply
+                return@withLock VisualPipelineExecutionResult(withFallback, locale, "ML Kit OCR (${ocr.latencyMs} ms)")
             }
 
             // Preserve verbatim text; separate printed document script from conversation status language.
@@ -213,9 +229,22 @@ class VisualPipelineCoordinator @Inject constructor(
         userQuestion: String,
         locale: SupportedTtsLocale,
         isOnline: Boolean
+    ): VisualPipelineExecutionResult = answerVisualQuestionStreaming(
+        userQuestion = userQuestion,
+        locale = locale,
+        isOnline = isOnline,
+        onSentenceReady = null
+    )
+
+    suspend fun answerVisualQuestionStreaming(
+        userQuestion: String,
+        locale: SupportedTtsLocale,
+        isOnline: Boolean,
+        onSentenceReady: (suspend (String, SupportedTtsLocale) -> Unit)? = null
     ): VisualPipelineExecutionResult = pipelineMutex.withLock {
         val e2eStart = System.nanoTime()
-        val frame = captureFreshFrameOrError(CameraQualityProfile.DETAILED)
+        val desiredProfile = selectOptimalVisualProfile(userQuestion)
+        val frame = captureFreshFrameOrError(desiredProfile)
             ?: return@withLock VisualPipelineExecutionResult(
                 spokenText = WarningTemplates.get(WarningTemplateKey.CAMERA_DISCONNECTED, locale),
                 preferredSpeechLocale = locale,
@@ -229,8 +258,10 @@ class VisualPipelineCoordinator @Inject constructor(
             } else if (lighting.lightingClass == ImageLightingClass.SEVERELY_LIMITED) {
                 val warn = ImageQualityAnalyzer.localizedWarning(lighting.lightingClass, locale)!!
                 val prefix = if (fallbackNotice != null) "$fallbackNotice " else ""
+                val full = "$prefix$warn"
+                onSentenceReady?.invoke(full, locale)
                 return@withLock VisualPipelineExecutionResult(
-                    spokenText = "$prefix$warn",
+                    spokenText = full,
                     preferredSpeechLocale = locale,
                     providerSummary = "Visibility severely limited (luma=${lighting.meanLuminance.toInt()})"
                 )
@@ -238,36 +269,103 @@ class VisualPipelineCoordinator @Inject constructor(
         }
         val camMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
 
-        // 1. Prefer offline Gemma-4-E2B-it when imported & verified.
+        // 0. Fast-path lightweight object check for pure presence/obstacle questions offline (~120 ms vs ~17 s Gemma)
+        val cloudLimits = cloudUsageRepository?.limits?.value
+        val preferOnlineFast = cloudLimits?.preferOnlineVisionWhenAvailable == true &&
+            cloudLimits.operatingMode != com.example.blindassistcompanion.domain.cloud.CloudOperatingMode.LOCAL_ONLY_FREE &&
+            cloudLimits.allowCloudGeminiFallback
+
+        var blockedCloudReason: String? = null
+        if (preferOnlineFast && isOnline && generativeAiRepository.isConfigured) {
+            val reqFingerprint = CloudGovernancePolicy.fingerprintBytes(frame.imageBytes, "${locale.tag}:$userQuestion")
+            val gate = cloudUsageRepository?.tryBeginGeminiVision(reqFingerprint) ?: CloudGateDecision.Allowed
+            if (gate is CloudGateDecision.Allowed) {
+                val langDirective = when (locale) {
+                    SupportedTtsLocale.HI_IN -> "Respond ONLY in clear natural Hindi using Devanagari script."
+                    SupportedTtsLocale.MR_IN -> "Respond ONLY in clear natural Marathi using Devanagari script."
+                    SupportedTtsLocale.EN_IN -> "Respond clearly in English."
+                }
+                val prompt = """
+                    You are NeuroEdge, a fast visual assistant for a blind user. $langDirective
+                    Describe clearly in 2 to 3 crisp sentences: environment, key objects/people directly ahead and to the left/right, garment colours/patterns if asked, or visible text/hazards.
+                    Never invent unseen objects or claim exact physical distances.
+                    User question: "$userQuestion"
+                """.trimIndent()
+                val geminiRes = generativeAiRepository.askAssistant(frame.imageBytes, prompt)
+                if (geminiRes.isSuccess) {
+                    cloudUsageRepository?.recordGeminiSuccess()
+                    val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+                    resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, endToEndMs = e2eMs, note = "Gemini Flash Lite (Fast Hybrid)")
+                    StandaloneDiagnosticLog.log("VIS", "GeminiFast locale=${locale.tag} e2e=${e2eMs}ms")
+                    val txt = geminiRes.getOrThrow()
+                    val fallbackPrefix = if (fallbackNotice != null) "$fallbackNotice " else ""
+                    val spoken = "$fallbackPrefix$txt".trim()
+                    val resolvedLoc = resolveSpokenLocaleForAnswer(txt, locale)
+                    onSentenceReady?.invoke(spoken, resolvedLoc)
+                    return@withLock VisualPipelineExecutionResult(
+                        spokenText = spoken,
+                        preferredSpeechLocale = resolvedLoc,
+                        providerSummary = "Gemini Flash Lite (${e2eMs} ms)"
+                    )
+                } else {
+                    val err = geminiRes.exceptionOrNull()
+                    cloudUsageRepository?.recordGeminiFailure(null, err?.message)
+                }
+            } else if (gate is CloudGateDecision.Denied) {
+                blockedCloudReason = gate.reason
+            }
+        } else if (isQuickPresenceOrObstacleQuestion(userQuestion)) {
+            val fastDet = objectDetector.detectObjects(frame.imageBytes).getOrNull()
+            if (fastDet != null) {
+                val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+                resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, yoloMs = fastDet.latencyMs, endToEndMs = e2eMs, note = "Fast YOLO Path")
+                val spoken = formatDetections(fastDet.objects, locale)
+                val full = if (fallbackNotice != null) "$fallbackNotice $spoken" else spoken
+                onSentenceReady?.invoke(full, locale)
+                return@withLock VisualPipelineExecutionResult(full, locale, "Fast Local YOLO (${e2eMs} ms)")
+            }
+        }
+
+        // 1. Offline Gemma-4-E2B-it streaming (when imported & verified) without unloading concurrent safety detector.
+        var gemmaFailureReason: String? = null
         gemmaEngine.refreshModelStatus()
         if (gemmaEngine.modelInfo.value.status == GemmaModelStatus.READY) {
-            // Free Whisper & YOLO RAM before loading 2.59 GB multimodal Gemma on 8 GB Redmi.
             if (whisperEngine.loadedVariant.value != null && !whisperEngine.isTranscribing.value) {
                 whisperEngine.unloadModel()
             }
-            if (objectDetector.isLoaded) {
+            val mem = resourceGovernor.sampleSystemSnapshot("Gemma Pre-Infer")
+            if (objectDetector.isLoaded && (mem.isLowMemory || mem.availPhysicalRamMb < 1_450L)) {
                 objectDetector.unload()
             }
 
-            val contextNote = if (recentVisualContext.isEmpty()) {
-                ""
+            val contextNote = recentVisualContext.lastOrNull()?.let { prev ->
+                " Prior context (use only if helpful): $prev."
+            } ?: ""
+            val (visualPrompt, maxTokens) = buildStructuredVisualPrompt(userQuestion, contextNote)
+            var streamedAnyChunk = false
+            val gemmaRes = if (onSentenceReady != null) {
+                gemmaEngine.askVisualQuestionStreaming(
+                    imageBytes = frame.imageBytes,
+                    englishPrompt = visualPrompt,
+                    responseLocale = locale,
+                    maxOutputTokens = maxTokens
+                ) { sentence ->
+                    if (!streamedAnyChunk && fallbackNotice != null) {
+                        onSentenceReady.invoke(fallbackNotice, locale)
+                    }
+                    streamedAnyChunk = true
+                    onSentenceReady.invoke(sentence, resolveSpokenLocaleForAnswer(sentence, locale))
+                }
             } else {
-                " Previous visual turn context (only if relevant): ${recentVisualContext.joinToString(" | ")}."
+                gemmaEngine.askVisualQuestion(frame.imageBytes, visualPrompt, locale)
             }
-            val langDirective = when (locale) {
-                SupportedTtsLocale.EN_IN -> "Answer concisely in 1 or 2 plain natural English sentences"
-                SupportedTtsLocale.HI_IN -> "Answer concisely in 1 or 2 natural Hindi sentences in Devanagari script"
-                SupportedTtsLocale.MR_IN -> "Answer concisely in 1 or 2 natural Marathi sentences in Devanagari script"
-            }
-            val visualPrompt = "$langDirective for a visually impaired person. " +
-                "State only what is clearly visible in this fresh image (room layout, objects, colors, clothing type/pattern, readable sign, or handwriting). " +
-                "Do not claim exact meter distances or route safety.$contextNote Question: \"$userQuestion\""
-            val gemmaRes = gemmaEngine.askVisualQuestion(frame.imageBytes, visualPrompt, locale)
+
             if (gemmaRes.isSuccess) {
                 val res = gemmaRes.getOrThrow()
-                if (recentVisualContext.size >= 2) recentVisualContext.removeFirst()
-                recentVisualContext.addLast("Q:${userQuestion.take(60)} -> A:${res.answerEnglish.take(100)}")
+                if (recentVisualContext.size >= 1) recentVisualContext.removeFirst()
+                recentVisualContext.addLast("Q:${userQuestion.take(50)} -> A:${res.answerEnglish.take(80)}")
                 val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
+                PipelineProfiler.record(PipelineStage.COMPLETE_E2E, e2eMs, isCold = res.initLatencyMs != null)
                 resourceGovernor.recordMeasurement(
                     cameraCaptureMs = camMs,
                     gemmaInitMs = res.initLatencyMs,
@@ -275,21 +373,27 @@ class VisualPipelineCoordinator @Inject constructor(
                     endToEndMs = e2eMs,
                     note = res.providerLabel
                 )
+                StandaloneDiagnosticLog.log("VIS", "Gemma locale=${locale.tag} ttfb=${res.firstTokenLatencyMs}ms infer=${res.latencyMs}ms e2e=${e2eMs}ms")
                 val lightCaution = if (lighting?.lightingClass == ImageLightingClass.LOW_LIGHT) {
-                    " " + (ImageQualityAnalyzer.localizedWarning(ImageLightingClass.LOW_LIGHT, locale) ?: "")
-                } else ""
+                    ImageQualityAnalyzer.localizedWarning(ImageLightingClass.LOW_LIGHT, locale)
+                } else null
+                if (streamedAnyChunk && lightCaution != null && onSentenceReady != null) {
+                    onSentenceReady.invoke(lightCaution, locale)
+                }
                 val fallbackPrefix = if (fallbackNotice != null) "$fallbackNotice " else ""
+                val lightSuffix = if (lightCaution != null) " $lightCaution" else ""
                 return@withLock VisualPipelineExecutionResult(
-                    spokenText = "$fallbackPrefix${res.answerEnglish}$lightCaution".trim(),
+                    spokenText = "$fallbackPrefix${res.answerEnglish}$lightSuffix".trim(),
                     preferredSpeechLocale = resolveSpokenLocaleForAnswer(res.answerEnglish, locale),
                     providerSummary = "${res.providerLabel} (${res.latencyMs} ms)"
                 )
+            } else {
+                gemmaFailureReason = gemmaRes.exceptionOrNull()?.localizedMessage ?: "Gemma inference failed"
             }
         }
 
-        // 2. Online optional Gemini fallback ONLY if permitted by cloud usage governance & daily/monthly budget.
-        var blockedCloudReason: String? = null
-        if (isOnline && generativeAiRepository.isConfigured) {
+        // 2. Online optional Gemini fallback ONLY if not already attempted above and permitted by quota.
+        if (!preferOnlineFast && blockedCloudReason == null && isOnline && generativeAiRepository.isConfigured) {
             val reqFingerprint = CloudGovernancePolicy.fingerprintBytes(frame.imageBytes, userQuestion)
             val gate = cloudUsageRepository?.tryBeginGeminiVision(reqFingerprint) ?: CloudGateDecision.Allowed
             if (gate is CloudGateDecision.Allowed) {
@@ -308,8 +412,10 @@ class VisualPipelineCoordinator @Inject constructor(
                     cloudUsageRepository?.recordGeminiSuccess()
                     val e2eMs = ((System.nanoTime() - e2eStart) / 1_000_000L).coerceAtLeast(1L)
                     resourceGovernor.recordMeasurement(cameraCaptureMs = camMs, endToEndMs = e2eMs, note = "Gemini Cloud Vision")
+                    val txt = geminiRes.getOrThrow()
+                    onSentenceReady?.invoke(txt, locale)
                     return@withLock VisualPipelineExecutionResult(
-                        spokenText = geminiRes.getOrThrow(),
+                        spokenText = txt,
                         preferredSpeechLocale = locale,
                         providerSummary = "Gemini Cloud"
                     )
@@ -330,21 +436,66 @@ class VisualPipelineCoordinator @Inject constructor(
             formatDetections(det.objects, locale)
         } ?: ""
 
-        val prefix = if (blockedCloudReason != null) {
-            when (locale) {
+        val prefix = when {
+            blockedCloudReason != null -> when (locale) {
                 SupportedTtsLocale.EN_IN -> blockedCloudReason
                 SupportedTtsLocale.HI_IN -> "क्लाउड विजुअल सीमा समाप्त या बंद है। स्थानीय वस्तु पहचान चल रही है।"
                 SupportedTtsLocale.MR_IN -> "क्लाउड व्हिज्युअल मर्यादा पूर्ण किंवा बंद आहे. स्थानिक वस्तू ओळख सुरू आहे."
             }
-        } else {
-            when (locale) {
+            gemmaFailureReason != null -> when (locale) {
+                SupportedTtsLocale.EN_IN -> "Local Gemma visual analysis encountered an error: $gemmaFailureReason."
+                SupportedTtsLocale.HI_IN -> "स्थानीय जेम्मा विश्लेषण में त्रुटि आई है।"
+                SupportedTtsLocale.MR_IN -> "स्थानिक जेम्मा विश्लेषणात त्रुटी आली आहे."
+            }
+            else -> when (locale) {
                 SupportedTtsLocale.EN_IN -> "Offline Gemma visual model is not imported yet."
                 SupportedTtsLocale.HI_IN -> "ऑफलाइन जेम्मा विजुअल मॉडल अभी इम्पोर्ट नहीं किया गया है।"
                 SupportedTtsLocale.MR_IN -> "ऑफलाइन जेम्मा व्हिज्युअल मॉडेल अद्याप इम्पोर्ट केलेले नाही."
             }
         }
         val combined = if (yoloSummary.isNotBlank()) "$prefix $yoloSummary" else prefix
-        VisualPipelineExecutionResult(combined, locale, blockedCloudReason ?: "Gemma not imported")
+        onSentenceReady?.invoke(combined, locale)
+        VisualPipelineExecutionResult(
+            combined,
+            locale,
+            blockedCloudReason ?: gemmaFailureReason ?: "Gemma not imported"
+        )
+    }
+
+    private fun selectOptimalVisualProfile(question: String): CameraQualityProfile {
+        val q = question.lowercase()
+        val needsFineText = listOf("read", "written", "sign", "label", "handwrit", "text", "पढ़", "वाच", "लिखा")
+            .any { it in q }
+        return if (needsFineText) CameraQualityProfile.READING else CameraQualityProfile.BALANCED
+    }
+
+    private fun buildStructuredVisualPrompt(question: String, contextNote: String): Pair<String, Int> {
+        val q = question.lowercase()
+        val isClothing = listOf(
+            "shirt", "tshirt", "t-shirt", "kurta", "kurti", "dress", "top", "jacket",
+            "pant", "jeans", "outfit", "clothes", "pattern", "design", "colour", "color",
+            "शर्ट", "कुर्ता", "कपड़", "रंग", "पैटर्न"
+        ).any { it in q }
+        val isSurroundings = listOf(
+            "surround", "around", "room", "environment", "in front", "scene", "what do you see",
+            "आसपास", "सामने क्या", "समोर काय", "आजूबाजूला"
+        ).any { it in q }
+
+        return when {
+            isClothing -> (
+                "Focus carefully on the clothing or item mentioned: state the garment or item type, exact primary and secondary colours, " +
+                    "and visible pattern (solid, striped, checked, floral, printed) using only what is clearly visible. " +
+                    "If lighting shifts the hue, say so.$contextNote Question: \"${question.take(160)}\""
+                ) to 130
+            isSurroundings -> (
+                "Describe this scene helpfully for a blind user in 2 to 3 concise sentences covering: overall room/outdoor setting, " +
+                    "main objects directly ahead and to the left/right, people or furniture/landmarks, and any visible obstacle or lighting limit. " +
+                    "Never guess hidden objects or distances.$contextNote Question: \"${question.take(160)}\""
+                ) to 230
+            else -> (
+                "Answer directly using visible details in this image (spatial layout, objects, people, colours, or readable text).$contextNote Question: \"${question.take(160)}\""
+                ) to 150
+        }
     }
 
     suspend fun answerGeneralQuestion(
@@ -424,6 +575,33 @@ class VisualPipelineCoordinator @Inject constructor(
             // Avoid forcing an ASCII English sentence through a Devanagari voice if the model replied in English.
             SupportedTtsLocale.EN_IN
         }
+    }
+
+    private suspend fun captureBestFrameForOcr(): CameraFrame? {
+        var best = captureStillForOcrOrError() ?: return null
+        var bestQa = ImageQualityAnalyzer.analyzeJpegOrBitmapBytes(best.imageBytes)
+        if (bestQa == null || bestQa.sharpnessScore >= 58f) {
+            return best
+        }
+        // Bounded 3-frame burst (2 extra retries max) keeping sharpest candidate for fixed-focus OV3660
+        repeat(2) {
+            val cand = captureStillForOcrOrError() ?: return@repeat
+            val candQa = ImageQualityAnalyzer.analyzeJpegOrBitmapBytes(cand.imageBytes)
+            if (candQa != null && (bestQa == null || candQa.sharpnessScore > bestQa!!.sharpnessScore)) {
+                best = cand
+                bestQa = candQa
+                if (candQa.sharpnessScore >= 58f) return best
+            }
+        }
+        return best
+    }
+
+    private fun isQuickPresenceOrObstacleQuestion(question: String): Boolean {
+        val q = question.lowercase()
+        return listOf(
+            "any obstacle", "any person", "anyone ahead", "someone ahead", "how many people",
+            "is anyone", "obstacles ahead", "सामने कोई", "कोई बाधा", "समोर कोणी", "अडथळा"
+        ).any { q.contains(it) }
     }
 
     private suspend fun captureStillForOcrOrError(): CameraFrame? {

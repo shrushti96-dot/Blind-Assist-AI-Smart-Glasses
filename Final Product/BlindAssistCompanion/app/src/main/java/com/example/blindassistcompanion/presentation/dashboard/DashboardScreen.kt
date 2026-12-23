@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +108,10 @@ fun DashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
 
+    LaunchedEffect(Unit) {
+        viewModel.announceOneTimeWelcomeIfNeeded()
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -117,16 +122,40 @@ fun DashboardScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var pendingMicActionAfterPermission by remember { mutableStateOf(false) }
     val permissionsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val recordAudioGranted = permissions[Manifest.permission.RECORD_AUDIO] ?: false
-        if (recordAudioGranted) {
+        val nearbyOrLocGranted = (permissions[Manifest.permission.NEARBY_WIFI_DEVICES] == true) ||
+            (permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true)
+        if (nearbyOrLocGranted) {
+            viewModel.retryEsp32ConnectionIfIdle()
+        }
+        val shouldStartMic = pendingMicActionAfterPermission
+        pendingMicActionAfterPermission = false
+        if (shouldStartMic && recordAudioGranted) {
             viewModel.refreshConnectivityAndModels()
             viewModel.askAiAssistant(
                 onNavigateToDeviceStatus = onNavigateToDeviceStatus,
                 onNavigateToSettings = onNavigateToCompanionControls,
                 onNavigateToConfirmSos = { onNavigateToSos(true) }
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val needsNearbyWifi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
+        if (needsNearbyWifi) {
+            pendingMicActionAfterPermission = false
+            permissionsLauncher.launch(
+                arrayOf(
+                    Manifest.permission.NEARBY_WIFI_DEVICES,
+                    Manifest.permission.RECORD_AUDIO,
+                    Manifest.permission.CAMERA,
+                    Manifest.permission.BLUETOOTH_CONNECT
+                )
             )
         }
     }
@@ -154,15 +183,18 @@ fun DashboardScreen(
             )
             return
         }
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(
-                Manifest.permission.RECORD_AUDIO,
-                Manifest.permission.CAMERA,
-                Manifest.permission.BLUETOOTH_CONNECT
-            )
-        } else {
-            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-        }
+        val perms = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            }
+        }.toTypedArray()
+        pendingMicActionAfterPermission = true
         permissionsLauncher.launch(perms)
     }
 

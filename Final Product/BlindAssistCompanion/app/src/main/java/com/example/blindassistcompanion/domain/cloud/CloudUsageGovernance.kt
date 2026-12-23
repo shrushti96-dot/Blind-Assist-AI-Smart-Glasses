@@ -18,7 +18,8 @@ data class CloudQuotaLimits(
     val dailyGeminiCallsLimit: Int = 15,
     val monthlyGeminiCallsLimit: Int = 150,
     val maxSingleAudioUploadSeconds: Int = 12,
-    val allowCloudGeminiFallback: Boolean = true
+    val allowCloudGeminiFallback: Boolean = true,
+    val preferOnlineVisionWhenAvailable: Boolean = true
 )
 
 data class CloudUsageLedger(

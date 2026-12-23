@@ -2,6 +2,7 @@ package com.example.blindassistcompanion
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import com.example.blindassistcompanion.domain.performance.StandaloneDiagnosticLog
 import com.example.blindassistcompanion.domain.speech.WhisperSpeechRecognitionEngine
 import com.example.blindassistcompanion.domain.vision.LocalObjectDetector
 import com.example.blindassistcompanion.domain.vision.OfflineVisualAiEngine
@@ -10,6 +11,12 @@ import javax.inject.Inject
 
 @HiltAndroidApp
 class BlindAssistApplication : Application() {
+
+    override fun onCreate() {
+        super.onCreate()
+        StandaloneDiagnosticLog.init(this)
+        StandaloneDiagnosticLog.log("APP", "NeuroEdge Application started")
+    }
 
     @Inject
     lateinit var whisperSpeechRecognitionEngine: WhisperSpeechRecognitionEngine

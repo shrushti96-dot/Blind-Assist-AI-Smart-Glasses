@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +61,12 @@ object LocalizedAssistiveMessages {
         SupportedTtsLocale.EN_IN -> "I'm listening."
         SupportedTtsLocale.HI_IN -> "मैं सुन रहा हूँ।"
         SupportedTtsLocale.MR_IN -> "मी ऐकत आहे."
+    }
+
+    fun welcomeOnce(locale: SupportedTtsLocale): String = when (locale) {
+        SupportedTtsLocale.EN_IN -> "Welcome to NeuroEdge, your intelligent companion. Tap once and ask me anything you need."
+        SupportedTtsLocale.HI_IN -> "न्यूरोएज में आपका स्वागत है। मैं आपका स्मार्ट साथी हूँ। एक बार टैप करें और अपना सवाल पूछें।"
+        SupportedTtsLocale.MR_IN -> "न्यूरोएजमध्ये आपले स्वागत आहे. मी तुमचा स्मार्ट सहाय्यक आहे. एकदा टॅप करा आणि तुमचा प्रश्न विचारा."
     }
 
     fun assistantReady(locale: SupportedTtsLocale): String = when (locale) {
@@ -245,6 +252,16 @@ class AssistantSessionStateMachine(
     private val _pendingEmergencyConfirmation = MutableStateFlow(false)
     val pendingEmergencyConfirmation: StateFlow<Boolean> = _pendingEmergencyConfirmation.asStateFlow()
 
+    private val hasAnnouncedSessionWelcome = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun announceWelcomeIfNeeded() {
+        if (!hasAnnouncedSessionWelcome.compareAndSet(false, true)) return
+        val locale = unifiedLanguageManager.resolveInteractionLocale()
+        val msg = LocalizedAssistiveMessages.welcomeOnce(locale)
+        _statusText.value = msg
+        audioArbitrator.announce(AudioPriority.GENERAL_FEEDBACK, msg, locale, HapticCue.NONE)
+    }
+
     fun setConversationMode(enabled: Boolean) {
         _conversationMode.value = enabled
     }
@@ -324,6 +341,7 @@ class AssistantSessionStateMachine(
         }
         _state.value = AssistantSessionState.PROCESSING
         _statusText.value = LocalizedAssistiveMessages.activationGreeting(prefs.preferredLocale)
+        audioArbitrator.interruptAndClear()
         bluetoothControlHandler?.startAssistiveMediaSession()
         activeJob = scope.launch {
             runAssistiveLoop(
@@ -349,6 +367,7 @@ class AssistantSessionStateMachine(
         }
         activeJob?.cancel()
         activeJob = null
+        visualPipelineCoordinator?.cancelActiveVisualGeneration()
         accessibleReadingController?.stop()
         speechRecognitionManager.stopActiveRecognition()
         audioArbitrator.interruptAndClear()
@@ -370,6 +389,7 @@ class AssistantSessionStateMachine(
     fun stopSession() {
         activeJob?.cancel()
         activeJob = null
+        visualPipelineCoordinator?.cancelActiveVisualGeneration()
         accessibleReadingController?.stop()
         speechRecognitionManager.stopActiveRecognition()
         audioArbitrator.interruptAndClear()
@@ -549,7 +569,7 @@ class AssistantSessionStateMachine(
                     pendingRecognizedUtterance = null
                     Result.success(next)
                 } else {
-                    // Speak activation prompt while monitoring for immediate user barge-in when continuous mode is enabled.
+                    // Speak activation prompt once on manual tap; use subtle accessible chime on auto follow-up.
                     if (!isFollowUp) {
                         _state.value = AssistantSessionState.SPEAKING
                         val greeting = LocalizedAssistiveMessages.activationGreeting(sessionLocale)
@@ -575,8 +595,11 @@ class AssistantSessionStateMachine(
                             )
                         }
                         if (pendingRecognizedUtterance == null) {
-                            delay(120L)
+                            delay(90L)
                         }
+                    } else {
+                        audioArbitrator.playFeedbackCue(HapticCue.LISTENING_START)
+                        delay(70L)
                     }
 
                     if (pendingRecognizedUtterance != null) {
@@ -599,17 +622,6 @@ class AssistantSessionStateMachine(
                                 runCatching { Log.d(TAG, "End-of-speech captured; processing speech (fallback=${sessionLocale.tag})") }
                                 _state.value = AssistantSessionState.PROCESSING
                                 _statusText.value = LocalizedAssistiveMessages.processingDelayed(sessionLocale)
-                                delayCueJob?.cancel()
-                                delayCueJob = scope.launch {
-                                    delay(2_200L)
-                                    if (_state.value == AssistantSessionState.PROCESSING) {
-                                        audioArbitrator.announce(
-                                            AudioPriority.GENERAL_FEEDBACK,
-                                            LocalizedAssistiveMessages.processingDelayed(sessionLocale),
-                                            sessionLocale
-                                        )
-                                    }
-                                }
                             },
                             autoDetectLanguage = autoDetect
                         )
@@ -684,19 +696,6 @@ class AssistantSessionStateMachine(
                 _lastTranscript.value = recognized.transcript
                 _state.value = AssistantSessionState.PROCESSING
                 _statusText.value = LocalizedAssistiveMessages.processingDelayed(activeLocale)
-
-                if (delayCueJob == null || delayCueJob?.isActive != true) {
-                    delayCueJob = scope.launch {
-                        delay(2_400L)
-                        if (_state.value == AssistantSessionState.PROCESSING) {
-                            audioArbitrator.announce(
-                                AudioPriority.GENERAL_FEEDBACK,
-                                LocalizedAssistiveMessages.processingDelayed(activeLocale),
-                                activeLocale
-                            )
-                        }
-                    }
-                }
 
                 val fromOfflineWhisper = recognized.engineType.name.contains("WHISPER")
                 val rawIntent = VoiceCommandRouter.route(
@@ -835,9 +834,15 @@ class AssistantSessionStateMachine(
                     }
                     is VoiceCommandIntent.DescribeSurroundings -> {
                         lastTurnWasVisual = true
-                        val visualRes = handleVisualQuestionWithLocale(recognized.transcript, activeLocale, isOnline)
-                        responseSpeechLocale = visualRes.second
-                        visualRes.first
+                        pendingRecognizedUtterance = handleStreamingVisualQuestion(
+                            question = recognized.transcript,
+                            locale = activeLocale,
+                            isOnline = isOnline,
+                            continueSession = continueSession,
+                            autoDetect = autoDetect
+                        )
+                        isRepeatableContent = false
+                        null
                     }
                     is VoiceCommandIntent.DetectObjects -> {
                         val coordinator = visualPipelineCoordinator
@@ -1063,9 +1068,15 @@ class AssistantSessionStateMachine(
                             localQuick
                         } else if (isVisualCameraQuestion(intent.question, lastTurnWasVisual)) {
                             lastTurnWasVisual = true
-                            val visualRes = handleVisualQuestionWithLocale(intent.question, activeLocale, isOnline)
-                            responseSpeechLocale = visualRes.second
-                            visualRes.first
+                            pendingRecognizedUtterance = handleStreamingVisualQuestion(
+                                question = intent.question,
+                                locale = activeLocale,
+                                isOnline = isOnline,
+                                continueSession = continueSession,
+                                autoDetect = autoDetect
+                            )
+                            isRepeatableContent = false
+                            null
                         } else {
                             lastTurnWasVisual = false
                             val coordinator = visualPipelineCoordinator
@@ -1169,7 +1180,8 @@ class AssistantSessionStateMachine(
     private fun isVisualCameraQuestion(question: String, hadRecentVisualTurn: Boolean): Boolean {
         val q = question.lowercase()
         val hasVisualWords = listOf(
-            "see", "front", "look", "around", "describe", "camera", "object", "color", "colour",
+            "see", "front", "look", "around", "describe", "surrounding", "surroundings", "ahead",
+            "camera", "object", "color", "colour",
             "read", "text", "board", "sign", "label", "person", "who is", "wearing", "photo",
             "shirt", "kurta", "dress", "cloth", "pattern", "stripe", "button", "cupboard", "room",
             "handwriting", "writing", "holding", "this", "there", "table", "chair", "bottle", "door",
@@ -1186,7 +1198,8 @@ class AssistantSessionStateMachine(
     private fun handleGeneralNonVisualQuestion(question: String, locale: SupportedTtsLocale): String? {
         val q = question.lowercase()
         val hasVisualIntent = listOf(
-            "see", "front", "look", "around", "describe", "camera", "object", "color", "colour",
+            "see", "front", "look", "around", "describe", "surrounding", "surroundings", "ahead",
+            "camera", "object", "color", "colour",
             "read", "text", "board", "sign", "label", "person", "who is", "wearing", "photo",
             "shirt", "kurta", "dress", "cloth", "pattern", "stripe", "button", "cupboard", "room", "handwriting", "writing",
             "सामने", "क्या है", "देखो", "रंग", "पढ़", "कपड़", "शर्ट", "कुर्ता", "अलमारी", "कमरा",
@@ -1250,6 +1263,95 @@ class AssistantSessionStateMachine(
             }
             is NavigationLaunchOutcome.LaunchError -> outcome.message
         }
+    }
+
+    private suspend fun handleStreamingVisualQuestion(
+        question: String,
+        locale: SupportedTtsLocale,
+        isOnline: Boolean,
+        continueSession: Boolean,
+        autoDetect: Boolean
+    ): HybridSpeechResult? {
+        val coordinator = visualPipelineCoordinator
+        if (coordinator == null) {
+            val fallback = handleVisualQuestion(question, locale)
+            _lastResponseText.value = fallback
+            _statusText.value = fallback
+            audioArbitrator.setRepeatableResponse(fallback, locale)
+            _state.value = AssistantSessionState.SPEAKING
+            return if (continueSession && _conversationMode.value) {
+                speakAndMonitorBargeIn(locale, autoDetect) {
+                    audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, fallback, locale)
+                }
+            } else {
+                audioArbitrator.announceAndAwait(AudioPriority.ASSISTANT_RESPONSE, fallback, locale)
+                null
+            }
+        }
+
+        val chunkQueue = kotlinx.coroutines.channels.Channel<Pair<String, SupportedTtsLocale>?>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        var abortedByUser = false
+        val speakJob = scope.launch {
+            var isFirst = true
+            for (item in chunkQueue) {
+                if (item == null || abortedByUser) break
+                val (sentence, chunkLocale) = item
+                _state.value = AssistantSessionState.SPEAKING
+                _statusText.value = sentence
+                audioArbitrator.announceQueuedChunkAndAwait(
+                    priority = AudioPriority.ASSISTANT_RESPONSE,
+                    text = sentence,
+                    locale = chunkLocale,
+                    flushQueue = isFirst
+                )
+                isFirst = false
+            }
+        }
+
+        val bargeMonitorJob = if (continueSession && _conversationMode.value) {
+            scope.async {
+                speechRecognitionManager.captureAndRecognizeDuringPlayback(
+                    locale = locale,
+                    outputWavFile = File(cacheDirProvider(), "assistive_bargein_pcm16.wav"),
+                    isTtsStillSpeaking = { speakJob.isActive },
+                    isBluetoothAudioConnected = audioArbitrator.isBluetoothAudioConnected.value,
+                    onBargeInDetected = {
+                        abortedByUser = true
+                        coordinator.cancelActiveVisualGeneration()
+                        audioArbitrator.interruptAndClear()
+                        chunkQueue.close()
+                        speakJob.cancel()
+                        _state.value = AssistantSessionState.LISTENING
+                        _statusText.value = LocalizedAssistiveMessages.listening(locale)
+                    },
+                    onProcessingStarted = {
+                        _state.value = AssistantSessionState.PROCESSING
+                        _statusText.value = LocalizedAssistiveMessages.processingDelayed(locale)
+                    },
+                    autoDetectLanguage = autoDetect
+                ).getOrNull()
+            }
+        } else null
+
+        val fullRes = coordinator.answerVisualQuestionStreaming(
+            userQuestion = question,
+            locale = locale,
+            isOnline = isOnline
+        ) { sentence, chunkLocale ->
+            if (!abortedByUser) {
+                chunkQueue.trySend(sentence to chunkLocale)
+            }
+        }
+        chunkQueue.trySend(null)
+        chunkQueue.close()
+        speakJob.join()
+
+        if (!abortedByUser) {
+            _lastResponseText.value = fullRes.spokenText
+            _statusText.value = fullRes.spokenText
+            audioArbitrator.setRepeatableResponse(fullRes.spokenText, fullRes.preferredSpeechLocale)
+        }
+        return bargeMonitorJob?.await()
     }
 
     private suspend fun handleVisualQuestionWithLocale(

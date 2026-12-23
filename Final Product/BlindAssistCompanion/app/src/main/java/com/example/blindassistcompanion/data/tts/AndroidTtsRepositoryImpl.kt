@@ -129,6 +129,19 @@ class AndroidTtsRepositoryImpl @Inject constructor(
     }
 
     override suspend fun speakAndAwait(text: String, localeTag: String?) {
+        speakInternal(text, localeTag, flushQueue = true, settleBuffer = true)
+    }
+
+    override suspend fun speakQueuedAndAwait(text: String, localeTag: String?, flushQueue: Boolean) {
+        speakInternal(text, localeTag, flushQueue = flushQueue, settleBuffer = false)
+    }
+
+    private suspend fun speakInternal(
+        text: String,
+        localeTag: String?,
+        flushQueue: Boolean,
+        settleBuffer: Boolean
+    ) {
         val targetTag = localeTag ?: ttsPreferencesRepository.preferences.value.preferredLocale.tag
         if (text.isBlank()) return
         if (!isInitialized) {
@@ -147,7 +160,7 @@ class AndroidTtsRepositoryImpl @Inject constructor(
             suspendCancellableCoroutine { cont ->
                 utteranceWaiters[utteranceId] = cont
                 cont.invokeOnCancellation { utteranceWaiters.remove(utteranceId) }
-                val queued = enqueueUtterance(text, targetTag, utteranceId)
+                val queued = enqueueUtterance(text, targetTag, utteranceId, flushQueue = flushQueue)
                 if (!queued) {
                     utteranceWaiters.remove(utteranceId)
                     if (cont.isActive) cont.resume(Unit)
@@ -155,12 +168,17 @@ class AndroidTtsRepositoryImpl @Inject constructor(
             }
         }
         // Acoustic settle buffer ONLY after normal natural completion; barge-in interrupts must return at once.
-        if (!interruptedByStop) {
-            delay(160L)
+        if (settleBuffer && !interruptedByStop) {
+            delay(120L)
         }
     }
 
-    private fun enqueueUtterance(text: String, localeTag: String, utteranceId: String): Boolean {
+    private fun enqueueUtterance(
+        text: String,
+        localeTag: String,
+        utteranceId: String,
+        flushQueue: Boolean = true
+    ): Boolean {
         val engine = tts ?: return false
         if (!isInitialized || text.isBlank()) return false
 
@@ -181,11 +199,12 @@ class AndroidTtsRepositoryImpl @Inject constructor(
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
         }
-        val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        val mode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val rc = engine.speak(text, mode, params, utteranceId)
         if (rc != TextToSpeech.SUCCESS) {
             Log.w(TAG, "engine.speak failed rc=$rc locale=$localeTag")
         } else {
-            Log.d(TAG, "Queued offline TTS [$localeTag]: ${text.take(60)}")
+            Log.d(TAG, "Queued offline TTS [$localeTag mode=${if (flushQueue) "FLUSH" else "ADD"}]: ${text.take(60)}")
         }
         return rc == TextToSpeech.SUCCESS
     }

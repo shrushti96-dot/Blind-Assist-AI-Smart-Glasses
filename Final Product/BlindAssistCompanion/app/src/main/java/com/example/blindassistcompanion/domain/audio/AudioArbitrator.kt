@@ -51,6 +51,15 @@ interface AudioArbitrator {
         hapticCue: HapticCue = HapticCue.NONE
     ): Boolean
 
+    suspend fun announceQueuedChunkAndAwait(
+        priority: AudioPriority,
+        text: String,
+        locale: SupportedTtsLocale,
+        flushQueue: Boolean = false
+    ): Boolean = announceAndAwait(priority, text, locale, HapticCue.NONE)
+
+    fun playFeedbackCue(cue: HapticCue) {}
+
     fun repeatLastResponse(locale: SupportedTtsLocale): Boolean
     suspend fun repeatLastResponseAndAwait(locale: SupportedTtsLocale): Boolean = repeatLastResponse(locale)
     fun setRepeatableResponse(text: String?, locale: SupportedTtsLocale) {}

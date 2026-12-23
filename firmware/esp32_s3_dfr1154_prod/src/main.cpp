@@ -64,15 +64,17 @@ enum CameraProfile {
 static const char* AP_SSID = "NeuroEdge-Cam";
 static const char* AP_PASS = "neuroedge123";
 static const char* DEFAULT_AUTH_TOKEN = "NEURO-DFR1154-LOCAL";
-static const uint32_t HEARTBEAT_STANDBY_TIMEOUT_MS = 45000UL;
-static const uint32_t STA_RECONNECT_INTERVAL_MS = 15000UL;
+static const uint8_t AP_CHANNEL = 6;
+static const uint32_t HEARTBEAT_STANDBY_TIMEOUT_MS = 120000UL;
+static const uint32_t STA_RECONNECT_INTERVAL_MS = 60000UL;
 
 Preferences prefs;
 WebServer server(80);
 
 String authToken = DEFAULT_AUTH_TOKEN;
-String staSsid = "NeuroEdge_Hotspot";
-String staPass = "neuroedge123";
+bool staProvisioned = false;
+String staSsid = "";
+String staPass = "";
 
 CameraState currentState = STATE_INITIALIZING;
 CameraProfile currentProfile = PROFILE_BALANCED;
@@ -254,12 +256,13 @@ static bool switchProfileIfNeeded(CameraProfile targetProfile, int overrideQuali
     if (changed) {
       s->set_framesize(s, targetSize);
       activeFrameSize = targetSize;
-      // Flush 2 buffered frames cleanly so updated resolution is guaranteed on next capture
-      for (int i = 0; i < 2; i++) {
+      // Flush 3 buffered frames and allow brief AEC settle when switching resolution
+      for (int i = 0; i < 3; i++) {
         if (camera_fb_t* stale = esp_camera_fb_get()) {
           esp_camera_fb_return(stale);
         }
       }
+      delay(30);
     }
     applySensorTuning();
   }
@@ -317,7 +320,7 @@ void handleHealth() {
   lastHeartbeatMs = millis();
   String json = "{";
   json += "\"board\":\"DFR1154\",";
-  json += "\"firmware\":\"neuroedge-prod-stage5\",";
+  json += "\"firmware\":\"neuroedge-prod-stage52\",";
   json += "\"sensor\":\"OV3660\",";
   json += "\"state\":\"" + String(stateToString(currentState)) + "\",";
   json += "\"psram_found\":" + String(psramFound() ? "true" : "false") + ",";
@@ -381,11 +384,28 @@ void handlePair() {
     authToken = server.arg("new_token");
     prefs.putString("auth_token", authToken);
   }
+  if (server.hasArg("sta_clear") && server.arg("sta_clear") == "1") {
+    staProvisioned = false;
+    staSsid = "";
+    staPass = "";
+    prefs.putBool("sta_provisioned", false);
+    prefs.remove("sta_ssid");
+    prefs.remove("sta_pass");
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(AP_SSID, AP_PASS, AP_CHANNEL);
+    WiFi.setSleep(false);
+  }
   if (server.hasArg("ssid") && server.arg("ssid").length() > 0) {
+    staProvisioned = true;
     staSsid = server.arg("ssid");
     staPass = server.arg("pass");
+    prefs.putBool("sta_provisioned", true);
     prefs.putString("sta_ssid", staSsid);
     prefs.putString("sta_pass", staPass);
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.softAP(AP_SSID, AP_PASS, AP_CHANNEL);
+    WiFi.setSleep(false);
     WiFi.begin(staSsid.c_str(), staPass.c_str());
   }
   server.send(200, "application/json", "{\"paired\":true}");
@@ -507,27 +527,38 @@ void setup() {
 
   prefs.begin("neuroedge_cam", false);
   if (prefs.isKey("auth_token")) authToken = prefs.getString("auth_token", DEFAULT_AUTH_TOKEN);
-  if (prefs.isKey("sta_ssid")) staSsid = prefs.getString("sta_ssid", "NeuroEdge_Hotspot");
-  if (prefs.isKey("sta_pass")) staPass = prefs.getString("sta_pass", "neuroedge123");
+  staProvisioned = prefs.getBool("sta_provisioned", false);
+  if (staProvisioned && prefs.isKey("sta_ssid")) {
+    staSsid = prefs.getString("sta_ssid", "");
+    staPass = prefs.getString("sta_pass", "");
+    if (staSsid.length() == 0) staProvisioned = false;
+  }
 
   const char* headerKeys[] = { "X-NeuroEdge-Token" };
   server.collectHeaders(headerKeys, 1);
 
-  Serial.printf("NeuroEdge Prod Boot: chip=%s rev=%d flash=%u psram=%s (%u bytes)\n",
+  Serial.printf("NeuroEdge Prod Stage 5.2 Boot: chip=%s rev=%d flash=%u psram=%s (%u bytes) sta_prov=%d\n",
                 ESP.getChipModel(), ESP.getChipRevision(), ESP.getFlashChipSize(),
-                psramFound() ? "YES" : "NO", ESP.getPsramSize());
+                psramFound() ? "YES" : "NO", ESP.getPsramSize(), staProvisioned ? 1 : 0);
 
-  if (initCameraHardware()) {
-    runBootHardwareBench();
-  }
+  // Boot straight into BALANCED (800x600) for fast standalone availability on battery/charger power.
+  initCameraHardware();
 
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(AP_SSID, AP_PASS);
-  WiFi.begin(staSsid.c_str(), staPass.c_str());
+  if (staProvisioned && staSsid.length() > 0) {
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.softAP(AP_SSID, AP_PASS, AP_CHANNEL);
+    WiFi.setSleep(false);
+    WiFi.begin(staSsid.c_str(), staPass.c_str());
 
-  uint32_t waitStart = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < 4000) {
-    delay(200);
+    uint32_t waitStart = millis();
+    while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < 2500) {
+      delay(150);
+    }
+  } else {
+    // Pure stable SoftAP mode: eliminates 15s off-channel STA scan drops while still standalone.
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(AP_SSID, AP_PASS, AP_CHANNEL);
+    WiFi.setSleep(false);
   }
 
   if (MDNS.begin("neuroedge-cam")) {
@@ -560,7 +591,9 @@ void loop() {
     enterStandby("heartbeat_timeout");
   }
 
-  if (WiFi.status() != WL_CONNECTED && (millis() - lastStaAttemptMs) >= STA_RECONNECT_INTERVAL_MS) {
+  if (staProvisioned && staSsid.length() > 0 && WiFi.status() != WL_CONNECTED &&
+      !streamingActive && (millis() - lastHeartbeatMs) > 20000UL &&
+      (millis() - lastStaAttemptMs) >= STA_RECONNECT_INTERVAL_MS) {
     lastStaAttemptMs = millis();
     WiFi.reconnect();
   }

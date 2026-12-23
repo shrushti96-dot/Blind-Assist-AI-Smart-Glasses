@@ -20,6 +20,8 @@ interface CameraRepository {
         get() = MutableStateFlow(Esp32LifecycleState.DISCONNECTED)
     val sourceFallbackEvent: StateFlow<String?>
         get() = MutableStateFlow(null)
+    val consentPromptNotice: StateFlow<String?>
+        get() = MutableStateFlow(null)
 
     suspend fun selectSource(sourceType: CameraSourceType): Result<Unit>
     suspend fun connect(): Result<Unit>
@@ -35,5 +37,10 @@ interface CameraRepository {
     suspend fun beginAssistiveCameraSession(): Result<CameraSourceType> = Result.success(activeSourceType.value)
     suspend fun endAssistiveCameraSession(): Result<Unit> = disconnect()
     suspend fun configureEsp32LowLight(enabled: Boolean): Result<Unit> = Result.success(Unit)
+    suspend fun autoDiscoverAndConnectIfNearby(): Result<CameraSourceType> = Result.success(activeSourceType.value)
+    suspend fun runEsp32FourProfileDiagnostic(): String = "Not supported"
+    fun setContinuousMonitorStreaming(enabled: Boolean) {}
+    suspend fun captureLatestMonitorFrame(): Result<CameraFrame> = captureFrameForProfile(CameraQualityProfile.PERFORMANCE)
     fun consumeSourceFallbackEvent(): String? = null
+    fun consumeConsentPromptNotice(): String? = null
 }

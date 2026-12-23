@@ -73,6 +73,7 @@ class SharedPreferencesCloudUsageRepository(
         private const val K_MONTHLY_GEMINI = "monthly_gemini_calls"
         private const val K_MAX_UPLOAD_SEC = "max_upload_sec"
         private const val K_ALLOW_GEMINI = "allow_gemini_fallback"
+        private const val K_PREFER_ONLINE_VISION = "prefer_online_vision"
 
         private const val K_DAY_KEY = "ledger_day"
         private const val K_MONTH_KEY = "ledger_month"
@@ -356,7 +357,8 @@ class SharedPreferencesCloudUsageRepository(
             dailyGeminiCallsLimit = store.getInt(K_DAILY_GEMINI, 15),
             monthlyGeminiCallsLimit = store.getInt(K_MONTHLY_GEMINI, 150),
             maxSingleAudioUploadSeconds = store.getInt(K_MAX_UPLOAD_SEC, 12),
-            allowCloudGeminiFallback = store.getBoolean(K_ALLOW_GEMINI, true)
+            allowCloudGeminiFallback = store.getBoolean(K_ALLOW_GEMINI, true),
+            preferOnlineVisionWhenAvailable = store.getBoolean(K_PREFER_ONLINE_VISION, true)
         )
     }
 
@@ -369,6 +371,7 @@ class SharedPreferencesCloudUsageRepository(
             putInt(K_MONTHLY_GEMINI, lim.monthlyGeminiCallsLimit)
             putInt(K_MAX_UPLOAD_SEC, lim.maxSingleAudioUploadSeconds)
             putBoolean(K_ALLOW_GEMINI, lim.allowCloudGeminiFallback)
+            putBoolean(K_PREFER_ONLINE_VISION, lim.preferOnlineVisionWhenAvailable)
         }
     }
 

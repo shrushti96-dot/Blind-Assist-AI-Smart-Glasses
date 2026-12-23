@@ -195,6 +195,9 @@ class CentralAudioArbitrator(
             if (_isSpeaking.value && current != null && priority.rank > current.rank) {
                 return false
             }
+            if (_isSpeaking.value && current == AudioPriority.GENERAL_FEEDBACK && priority == AudioPriority.GENERAL_FEEDBACK) {
+                return false
+            }
             if (_isSpeaking.value && current != null && priority.rank < current.rank) {
                 activeAnnounceJob?.cancel()
                 ttsRepository.stop()
@@ -270,6 +273,41 @@ class CentralAudioArbitrator(
             }
             speechRecognitionManager?.notifyTtsSpeaking(false)
         }
+    }
+
+    override suspend fun announceQueuedChunkAndAwait(
+        priority: AudioPriority,
+        text: String,
+        locale: SupportedTtsLocale,
+        flushQueue: Boolean
+    ): Boolean {
+        if (text.isBlank()) return false
+        if (!_isBluetoothAudioConnected.value && !_speakerFallbackEnabled.value && priority != AudioPriority.EMERGENCY) {
+            return false
+        }
+        synchronized(arbitrationLock) {
+            val current = _activePriority.value
+            if (_isSpeaking.value && current != null && priority.rank > current.rank) {
+                return false
+            }
+            _activePriority.value = priority
+            _isSpeaking.value = true
+        }
+        speechRecognitionManager?.notifyTtsSpeaking(true)
+        return try {
+            ttsRepository.speakQueuedAndAwait(text, locale.tag, flushQueue = flushQueue)
+            true
+        } finally {
+            synchronized(arbitrationLock) {
+                _isSpeaking.value = false
+                _activePriority.value = null
+            }
+            speechRecognitionManager?.notifyTtsSpeaking(false)
+        }
+    }
+
+    override fun playFeedbackCue(cue: HapticCue) {
+        cuePlayer.playCue(cue)
     }
 
     override fun setRepeatableResponse(text: String?, locale: SupportedTtsLocale) {

@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -64,6 +65,7 @@ import com.example.blindassistcompanion.domain.cloud.CloudOperatingMode
 import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
 import com.example.blindassistcompanion.domain.hardware.BluetoothControlHandler
 import com.example.blindassistcompanion.domain.navigation.SavedPlacesRepository
+import com.example.blindassistcompanion.domain.performance.StandaloneDiagnosticLog
 import com.example.blindassistcompanion.domain.repository.TtsPreferencesRepository
 import com.example.blindassistcompanion.domain.speech.SupportedTtsLocale
 import com.example.blindassistcompanion.domain.speech.TtsPreferences
@@ -146,6 +148,10 @@ class AssistiveAudioSettingsViewModel @Inject constructor(
         cloudUsageRepository.updateLimits { it.copy(allowCloudGeminiFallback = enabled) }
     }
 
+    fun setPreferOnlineVision(enabled: Boolean) {
+        cloudUsageRepository.updateLimits { it.copy(preferOnlineVisionWhenAvailable = enabled) }
+    }
+
     fun setDailySarvamLimitSeconds(seconds: Int) {
         cloudUsageRepository.updateLimits {
             it.copy(
@@ -192,6 +198,20 @@ fun SettingsScreen(
     val gemmaModelInfo by audioSettingsViewModel.gemmaModelInfo.collectAsState()
     val cloudLimits by audioSettingsViewModel.cloudLimits.collectAsState()
     val cloudLedger by audioSettingsViewModel.cloudLedger.collectAsState()
+    val context = LocalContext.current
+    var logExportStatus by remember { mutableStateOf<String?>(null) }
+
+    val exportLogLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        uri?.let { dest ->
+            val res = StandaloneDiagnosticLog.exportToUri(context, dest)
+            logExportStatus = res.fold(
+                onSuccess = { bytes -> "Exported standalone log ($bytes chars)." },
+                onFailure = { err -> "Export failed: ${err.localizedMessage}" }
+            )
+        }
+    }
 
     val gemmaPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -205,7 +225,8 @@ fun SettingsScreen(
     var customPlaceAddress by remember { mutableStateOf("") }
 
     val prefs = uiState.ttsPreferences
-    val isOfflineModelInstalled = WhisperModelVariant.TINY_Q5_1 in uiState.whisperModelState.installedVariants
+    val isOfflineModelInstalled = (WhisperModelVariant.TINY_Q5_1 in uiState.whisperModelState.installedVariants) ||
+        (WhisperModelVariant.BASE_Q5_1 in uiState.whisperModelState.installedVariants)
     val isDownloading = uiState.whisperModelState.lifecycleState == WhisperModelLifecycleState.DOWNLOADING
 
     Scaffold(
@@ -769,6 +790,46 @@ fun SettingsScreen(
                     )
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable(enabled = !isLocalOnlyFree && cloudLimits.allowCloudGeminiFallback, role = Role.Switch) {
+                            audioSettingsViewModel.setPreferOnlineVision(!cloudLimits.preferOnlineVisionWhenAvailable)
+                        }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Prefer fast online Gemini hybrid when internet and API key are configured"
+                            stateDescription = if (!isLocalOnlyFree && cloudLimits.preferOnlineVisionWhenAvailable) "Enabled" else "Local Gemma first"
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Fast Online Hybrid (V1 Speed)",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Uses fast Gemini Flash when online & key configured; auto-switches to local Gemma offline.",
+                            color = Color(0xFFB5BAC9),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = !isLocalOnlyFree && cloudLimits.allowCloudGeminiFallback && cloudLimits.preferOnlineVisionWhenAvailable,
+                        onCheckedChange = null,
+                        enabled = !isLocalOnlyFree && cloudLimits.allowCloudGeminiFallback,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SettingsTextOnAccent,
+                            checkedTrackColor = SettingsAccentTeal,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFF2B2E42)
+                        )
+                    )
+                }
+
                 Text(
                     text = "Daily Cloud Speech Cap: ${cloudLimits.dailySarvamAudioSecondsLimit}s (${cloudLimits.monthlySarvamAudioSecondsLimit}s/mo)",
                     color = Color(0xFFD5D9E4),
@@ -860,6 +921,18 @@ fun SettingsScreen(
                         .semantics { contentDescription = "Open advanced speech and audio developer diagnostics" }
                 ) {
                     Text("Advanced Speech & Audio Diagnostics", color = Color.White)
+                }
+                OutlinedButton(
+                    onClick = { exportLogLauncher.launch("neuroedge_standalone_log.txt") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { contentDescription = "Export privacy-safe standalone diagnostic log file" }
+                ) {
+                    Text("Export Standalone Diagnostic Log", color = Color.White)
+                }
+                logExportStatus?.let { status ->
+                    Text(text = status, color = SettingsAccentTeal, fontSize = 12.sp)
                 }
             }
 

@@ -19,8 +19,8 @@ interface LocalPcmRecorder {
     suspend fun recordUtteranceAutoStop(
         outputWavFile: File,
         maxDurationMs: Long = 14_000L,
-        silenceTimeoutMs: Long = 1_350L,
-        noSpeechTimeoutMs: Long = 6_000L
+        silenceTimeoutMs: Long = 950L,
+        noSpeechTimeoutMs: Long = 5_500L
     ): Result<PcmRecordingResult> {
         val started = startRecording(outputWavFile)
         if (started.isFailure) return Result.failure(started.exceptionOrNull()!!)
@@ -29,8 +29,8 @@ interface LocalPcmRecorder {
     suspend fun recordUtteranceAutoStopWithCallback(
         outputWavFile: File,
         maxDurationMs: Long = 14_000L,
-        silenceTimeoutMs: Long = 1_350L,
-        noSpeechTimeoutMs: Long = 6_000L,
+        silenceTimeoutMs: Long = 950L,
+        noSpeechTimeoutMs: Long = 5_500L,
         onCaptureStarted: () -> Unit = {}
     ): Result<PcmRecordingResult> {
         onCaptureStarted()

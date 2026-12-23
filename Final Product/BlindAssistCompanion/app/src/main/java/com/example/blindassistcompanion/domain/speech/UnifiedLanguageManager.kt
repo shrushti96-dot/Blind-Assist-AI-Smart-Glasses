@@ -63,14 +63,29 @@ class UnifiedLanguageManager @Inject constructor(
             }
         }
 
+        private val marathiDocMarkers = listOf(
+            "ळ", "ऱ्य", "आहे", "आहेत", "नाही", "माझ्या", "तुमच्या", "आमच्या", "आणि",
+            "किंवा", "मध्ये", "साठी", "होते", "असते", "करा", "सांगा", "वाचा", "येथे"
+        )
+        private val hindiDocMarkers = listOf(
+            "है", "हैं", "नहीं", "मेरे", "मेरा", "मेरी", "आपका", "आपके", "और",
+            "या", "में", "लिए", "था", "थी", "करें", "करो", "बताओ", "पढ़ो", "यहाँ"
+        )
+
         fun resolveParagraphLocale(
             text: String,
             conversationLocale: SupportedTtsLocale
         ): SupportedTtsLocale {
-            return if (hasSubstantialDevanagari(text)) {
-                if (conversationLocale == SupportedTtsLocale.MR_IN) SupportedTtsLocale.MR_IN else SupportedTtsLocale.HI_IN
-            } else {
-                SupportedTtsLocale.EN_IN
+            if (!hasSubstantialDevanagari(text)) {
+                return SupportedTtsLocale.EN_IN
+            }
+            val mrHits = marathiDocMarkers.count { text.contains(it) }
+            val hiHits = hindiDocMarkers.count { text.contains(it) }
+            return when {
+                mrHits > hiHits && mrHits >= 1 -> SupportedTtsLocale.MR_IN
+                hiHits > mrHits && hiHits >= 1 -> SupportedTtsLocale.HI_IN
+                conversationLocale == SupportedTtsLocale.MR_IN -> SupportedTtsLocale.MR_IN
+                else -> SupportedTtsLocale.HI_IN
             }
         }
 

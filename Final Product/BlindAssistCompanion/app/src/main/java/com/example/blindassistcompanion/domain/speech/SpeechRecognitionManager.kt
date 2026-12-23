@@ -67,6 +67,15 @@ object LanguageDetectionResolver {
         "आपातकालीन", "स्थिति", "कहाँ", "क्या है", "करो"
     )
 
+    private val romanizedMarathiCues = listOf(
+        "mazya", "majhya", "samor", "kay aahe", "kay lihile", "vach", "vacha",
+        "ghari", "madat", "aanibani", "aajubajula", "kon aahe", "kuthay", "sang", "sanga"
+    )
+    private val romanizedHindiCues = listOf(
+        "mere samne", "samne kya", "kya hai", "padho", "batao", "madad", "ghar chalo",
+        "aaspas", "kaun hai", "likha hai", "rang kya", "dikh raha"
+    )
+
     fun resolveUtteranceLocale(
         transcript: String,
         providerDetectedLanguage: String?,
@@ -75,6 +84,7 @@ object LanguageDetectionResolver {
     ): Pair<SupportedTtsLocale, String> {
         val cleaned = transcript.trim()
         val rawCode = providerDetectedLanguage?.trim()?.lowercase().orEmpty()
+        val lower = cleaned.lowercase()
         val hasDevanagari = cleaned.any { it in '\u0900'..'\u097F' }
         val hasLatinLetters = cleaned.any { it in 'a'..'z' || it in 'A'..'Z' }
         val wordCount = cleaned.split(whitespaceRegex).count { it.isNotBlank() }
@@ -103,8 +113,16 @@ object LanguageDetectionResolver {
             return resolved to code
         }
 
-        // Predominantly ASCII/Latin text: do NOT lock to Hindi just from an unconfident Whisper "hi" header!
+        // Preserve Romanized Marathi/Hindi or explicit high-confidence non-English provider detections
         if (hasLatinLetters) {
+            val hasRomanMarathi = romanizedMarathiCues.any { lower.contains(it) }
+            val hasRomanHindi = romanizedHindiCues.any { lower.contains(it) }
+            if (hasRomanMarathi && !hasRomanHindi) {
+                return SupportedTtsLocale.MR_IN to "mr-IN"
+            }
+            if (hasRomanHindi && !hasRomanMarathi) {
+                return SupportedTtsLocale.HI_IN to "hi-IN"
+            }
             if (wordCount <= 1 && rawCode.isBlank() && (cleaned.equals("ok", true) || cleaned.equals("yes", true) || cleaned.equals("no", true))) {
                 return previousLocale to previousLocale.tag
             }

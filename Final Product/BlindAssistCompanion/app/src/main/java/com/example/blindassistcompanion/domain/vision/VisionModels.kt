@@ -106,22 +106,37 @@ data class VisualAiResponse(
     val latencyMs: Long,
     val initLatencyMs: Long?,
     val backendUsed: String,
-    val responseLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN
+    val responseLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN,
+    val firstTokenLatencyMs: Long? = null,
+    val firstSentenceLatencyMs: Long? = null
 )
 
 interface OfflineVisualAiEngine {
     val modelInfo: StateFlow<GemmaModelInfo>
     val isLoaded: Boolean
     fun refreshModelStatus()
+    suspend fun preInitializeInBackground(): Result<Unit> = Result.success(Unit)
     suspend fun importModelFromUri(uri: Uri): Result<GemmaModelInfo>
     suspend fun askVisualQuestion(
         imageBytes: ByteArray,
         englishPrompt: String,
         responseLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN
     ): Result<VisualAiResponse>
+    suspend fun askVisualQuestionStreaming(
+        imageBytes: ByteArray,
+        englishPrompt: String,
+        responseLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN,
+        maxOutputTokens: Int = 220,
+        onSentenceChunk: suspend (String) -> Unit
+    ): Result<VisualAiResponse> {
+        val res = askVisualQuestion(imageBytes, englishPrompt, responseLocale)
+        res.getOrNull()?.let { onSentenceChunk(it.answerEnglish) }
+        return res
+    }
     suspend fun askTextQuestion(
         prompt: String,
         responseLocale: SupportedTtsLocale = SupportedTtsLocale.EN_IN
     ): Result<VisualAiResponse> = Result.failure(UnsupportedOperationException("Text-only inference unavailable."))
+    fun cancelActiveGeneration() {}
     fun unload()
 }

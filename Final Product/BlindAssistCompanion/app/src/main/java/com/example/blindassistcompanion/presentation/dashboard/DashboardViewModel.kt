@@ -45,9 +45,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 data class DashboardUiState(
@@ -224,10 +227,57 @@ class DashboardViewModel @Inject constructor(
     private val _isGemmaBenchmarkRunning = MutableStateFlow(false)
     val isGemmaBenchmarkRunning = _isGemmaBenchmarkRunning.asStateFlow()
 
+    private val _esp32DiagOutput = MutableStateFlow("Not run yet.")
+    val esp32DiagOutput = _esp32DiagOutput.asStateFlow()
+    private val _isEsp32DiagRunning = MutableStateFlow(false)
+    val isEsp32DiagRunning = _isEsp32DiagRunning.asStateFlow()
+
     private val _sceneState = MutableStateFlow<SceneDescriptionState>(SceneDescriptionState.Idle)
     val sceneState = _sceneState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            cameraRepository.autoDiscoverAndConnectIfNearby()
+        }
+        viewModelScope.launch {
+            cameraRepository.consentPromptNotice.collect { notice ->
+                if (!notice.isNullOrBlank()) {
+                    cameraRepository.consumeConsentPromptNotice()
+                    audioArbitrator.announce(
+                        AudioPriority.GENERAL_FEEDBACK,
+                        notice,
+                        unifiedLanguageManager.resolveInteractionLocale(),
+                        HapticCue.ATTENTION
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            var prevConnected = false
+            cameraRepository.connectionState.collect { st ->
+                val isEspConnected = st is CameraConnectionState.Connected &&
+                    cameraRepository.activeSourceType.value == CameraSourceType.ESP32_WIFI
+                if (isEspConnected && !prevConnected) {
+                    withTimeoutOrNull(8_000L) {
+                        audioArbitrator.isSpeaking.first { !it }
+                    }
+                    delay(200L)
+                    if (assistantSessionStateMachine.state.value == AssistantSessionState.IDLE) {
+                        val loc = unifiedLanguageManager.resolveInteractionLocale()
+                        val msg = when (loc) {
+                            SupportedTtsLocale.EN_IN -> "Glasses camera connected."
+                            SupportedTtsLocale.HI_IN -> "चश्मे का कैमरा जुड़ गया है।"
+                            SupportedTtsLocale.MR_IN -> "चष्म्याचा कॅमेरा जोडला गेला आहे."
+                        }
+                        audioArbitrator.announce(AudioPriority.GENERAL_FEEDBACK, msg, loc, HapticCue.NONE)
+                    }
+                }
+                prevConnected = isEspConnected
+            }
+        }
+        viewModelScope.launch {
+            offlineVisualAiEngine.preInitializeInBackground()
+        }
         viewModelScope.launch {
             bluetoothControlHandler.buttonEvents.collect { evt ->
                 when (evt) {
@@ -303,7 +353,8 @@ class DashboardViewModel @Inject constructor(
         assistantConfigFlow,
         sessionFlow
     ) { cam, asst, sess ->
-        val modelReady = WhisperModelVariant.TINY_Q5_1 in asst.modelState.installedVariants
+        val modelReady = (WhisperModelVariant.TINY_Q5_1 in asst.modelState.installedVariants) ||
+            (WhisperModelVariant.BASE_Q5_1 in asst.modelState.installedVariants)
         val isDownloading = asst.modelState.lifecycleState == WhisperModelLifecycleState.DOWNLOADING
         val progress = if (asst.modelState.totalBytes > 0L) {
             (asst.modelState.downloadedBytes.toFloat() / asst.modelState.totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -352,7 +403,8 @@ class DashboardViewModel @Inject constructor(
             autoDetectLanguage = ttsPreferencesRepository.preferences.value.autoDetectLanguage,
             detectedLocale = assistantSessionStateMachine.lastDetectedLocale.value,
             isOnline = speechRecognitionManager.refreshConnectivity(),
-            isOfflineModelVerified = whisperModelManager.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1),
+            isOfflineModelVerified = whisperModelManager.hasVerifiedModel(WhisperModelVariant.BASE_Q5_1) ||
+                whisperModelManager.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1),
             isSarvamConfigured = BuildConfig.SARVAM_API_KEY.isNotBlank()
         )
     )
@@ -364,6 +416,10 @@ class DashboardViewModel @Inject constructor(
         resourceGovernor.sampleSystemSnapshot()
         bluetoothControlHandler.refreshConnectedAudioDevices()
         assistantSessionStateMachine.refreshReadiness()
+    }
+
+    fun announceOneTimeWelcomeIfNeeded() {
+        assistantSessionStateMachine.announceWelcomeIfNeeded()
     }
 
     fun setPreferredLanguage(locale: SupportedTtsLocale) {
@@ -444,9 +500,30 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    fun retryEsp32ConnectionIfIdle() {
+        val state = cameraRepository.connectionState.value
+        if (state !is CameraConnectionState.Connected && state !is CameraConnectionState.Connecting) {
+            viewModelScope.launch {
+                cameraRepository.autoDiscoverAndConnectIfNearby()
+            }
+        }
+    }
+
     fun disconnectCamera() {
         viewModelScope.launch {
             cameraRepository.disconnect()
+        }
+    }
+
+    fun runEsp32FourProfileDiagnostic() {
+        if (_isEsp32DiagRunning.value) return
+        viewModelScope.launch {
+            _isEsp32DiagRunning.value = true
+            _esp32DiagOutput.value = "Running ESP32 4-profile & auth check..."
+            _esp32DiagOutput.value = runCatching {
+                cameraRepository.runEsp32FourProfileDiagnostic()
+            }.getOrElse { "Diagnostic failed: ${it.localizedMessage}" }
+            _isEsp32DiagRunning.value = false
         }
     }
 

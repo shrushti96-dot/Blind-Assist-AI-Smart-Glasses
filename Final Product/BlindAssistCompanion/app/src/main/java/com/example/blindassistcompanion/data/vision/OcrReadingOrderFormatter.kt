@@ -43,13 +43,24 @@ object OcrReadingOrderFormatter {
         // without letting 1-char Devanagari punctuation artifacts (e.g., ।) overwrite clean English words.
         val prioritized = cleaned.sortedWith(
             compareByDescending<RawOcrBlock> { containsSubstantialDevanagari(it.text) }
-                .thenByDescending { it.fromDevanagariRecognizer && !looksLikePureLatinAscii(it.text) }
+                .thenByDescending { it.fromDevanagariRecognizer && containsDevanagari(it.text) }
+                .thenByDescending { !it.fromDevanagariRecognizer && containsCleanLatinWord(it.text) }
                 .thenByDescending { it.text.length }
         )
 
         val deduped = mutableListOf<RawOcrBlock>()
         for (cand in prioritized) {
-            val overlaps = deduped.any { existing -> boxOverlapRatio(existing, cand) >= 0.42f }
+            val overlaps = deduped.any { existing ->
+                val ratio = boxOverlapRatio(existing, cand)
+                if (ratio < 0.42f) {
+                    false
+                } else if (containsDevanagari(cand.text) && !containsDevanagari(existing.text) && !containsCleanLatinWord(existing.text)) {
+                    // Never allow garbled non-word Latin symbols to suppress a genuine Devanagari block.
+                    false
+                } else {
+                    true
+                }
+            }
             if (!overlaps) {
                 deduped.add(cand)
             }
@@ -138,6 +149,9 @@ object OcrReadingOrderFormatter {
 
     private fun looksLikePureLatinAscii(text: String): Boolean =
         text.all { it.code < 128 } && text.any { it.isLetterOrDigit() }
+
+    private fun containsCleanLatinWord(text: String): Boolean =
+        Regex("[A-Za-z]{3,}").containsMatchIn(text)
 
     fun containsSubstantialDevanagari(text: String): Boolean =
         text.count { it in '\u0904'..'\u0939' || it in '\u0958'..'\u0961' } >= 2

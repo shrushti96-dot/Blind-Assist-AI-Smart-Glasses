@@ -78,6 +78,8 @@ fun DeviceStatusScreen(
     val cloudLedger by viewModel.cloudLedger.collectAsState()
     val gemmaBenchmarkOutput by viewModel.gemmaBenchmarkOutput.collectAsState()
     val isGemmaBenchmarkRunning by viewModel.isGemmaBenchmarkRunning.collectAsState()
+    val esp32DiagOutput by viewModel.esp32DiagOutput.collectAsState()
+    val isEsp32DiagRunning by viewModel.isEsp32DiagRunning.collectAsState()
     DeviceStatusContent(
         uiState = uiState,
         runtimeMetrics = metrics,
@@ -86,10 +88,13 @@ fun DeviceStatusScreen(
         cloudLedger = cloudLedger,
         gemmaBenchmarkOutput = gemmaBenchmarkOutput,
         isGemmaBenchmarkRunning = isGemmaBenchmarkRunning,
+        esp32DiagOutput = esp32DiagOutput,
+        isEsp32DiagRunning = isEsp32DiagRunning,
         onToggleSampleMode = viewModel::setSampleTestMode,
         onSelectCameraSource = viewModel::selectCameraSource,
         onConnectCamera = viewModel::connectCamera,
         onDisconnectCamera = viewModel::disconnectCamera,
+        onRunEsp32Diagnostic = viewModel::runEsp32FourProfileDiagnostic,
         onRunGemmaBenchmark = { q, isGk -> viewModel.runGemmaBenchmarkTest(q, isGk) },
         onNavigateToSpeechDiagnostics = onNavigateToSpeechDiagnostics,
         onNavigateBack = onNavigateBack
@@ -109,10 +114,13 @@ fun DeviceStatusContent(
     ),
     gemmaBenchmarkOutput: String = "Not run yet.",
     isGemmaBenchmarkRunning: Boolean = false,
+    esp32DiagOutput: String = "Not run yet.",
+    isEsp32DiagRunning: Boolean = false,
     onToggleSampleMode: (Boolean) -> Unit,
     onSelectCameraSource: (CameraSourceType) -> Unit = {},
     onConnectCamera: () -> Unit,
     onDisconnectCamera: () -> Unit,
+    onRunEsp32Diagnostic: () -> Unit = {},
     onRunGemmaBenchmark: (String, Boolean) -> Unit = { _, _ -> },
     onNavigateToSpeechDiagnostics: () -> Unit = {},
     onNavigateBack: () -> Unit
@@ -330,6 +338,28 @@ fun DeviceStatusContent(
                         ) {
                             Text("Disconnect", color = Color.White)
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onRunEsp32Diagnostic,
+                        enabled = !isEsp32DiagRunning,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Verify all 4 ESP32 camera profiles and authentication" }
+                    ) {
+                        Text(
+                            text = if (isEsp32DiagRunning) "Testing 4 Profiles..." else "Test ESP32 4 Profiles & Auth 401",
+                            color = Color(0xFF80B8A8)
+                        )
+                    }
+                    if (esp32DiagOutput != "Not run yet.") {
+                        Text(
+                            text = esp32DiagOutput,
+                            color = Color(0xFFB5BAC9),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
                     }
 
                     OutlinedButton(

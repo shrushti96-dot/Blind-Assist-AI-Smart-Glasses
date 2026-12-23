@@ -413,9 +413,9 @@ class AndroidLocalPcmRecorder @Inject constructor(
 
                 if (speechDetectedInSession) {
                     val spokenDurationMs = (now - speechStartedEpochMs).coerceAtLeast(0L)
-                    // Give slow speakers slightly longer trailing margin (1.5s vs 1.35s) on longer turns.
+                    // Give slow speakers slightly longer trailing margin (1.15s vs 0.95s) on longer turns.
                     val adaptiveTrailingSilenceMs = if (spokenDurationMs >= 2_500L) {
-                        maxOf(silenceTimeoutMs, 1_500L)
+                        maxOf(silenceTimeoutMs, 1_150L)
                     } else {
                         silenceTimeoutMs
                     }

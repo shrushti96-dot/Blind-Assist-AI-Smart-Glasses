@@ -148,7 +148,7 @@ object VoiceCommandRouter {
             )
         }
 
-        val rawNormalized = normalize(trimmed)
+        val rawNormalized = normalizeAsrConfusions(normalize(trimmed))
         val normalized = unwrapInterruptionLead(rawNormalized)
         val unwrappedQuestion = unwrapTrimmedQuestion(trimmed, rawNormalized, normalized)
 
@@ -321,15 +321,31 @@ object VoiceCommandRouter {
         if (matchesAny(
                 normalized,
                 "detect objects", "identify objects", "scan objects", "what objects",
-                "वस्तु पहचानो", "चीजें बताओ", "वस्तू ओळखा", "object detect"
+                "is anyone there", "is someone there", "anyone in front", "anyone ahead",
+                "how many people", "count people", "any obstacles",
+                "वस्तु पहचानो", "चीजें बताओ", "वस्तू ओळखा", "object detect",
+                "कोई है क्या", "सामने कोई है", "समोर कोणी आहे का"
             )
         ) {
             return VoiceCommandIntent.DetectObjects
         }
 
+        // Route garment, pattern, and object-specific color questions to rich visual analysis
+        // rather than raw center-pixel RGB averaging.
+        val mentionsClothingOrPattern = matchesAny(
+            normalized,
+            "shirt", "tshirt", "t-shirt", "kurta", "kurti", "dress", "top", "jacket",
+            "pant", "pants", "trouser", "jeans", "saree", "scarf", "cap", "hat", "bag",
+            "shoes", "outfit", "clothes", "clothing", "pattern", "design", "stripes", "checked", "floral",
+            "शर्ट", "कुर्ता", "कपड़े", "कपडे", "ड्रेस", "पैटर्न", "डिजाइन"
+        )
+        if (mentionsClothingOrPattern) {
+            return VoiceCommandIntent.DescribeSurroundings
+        }
+
         if (matchesAny(
                 normalized,
-                "identify color", "identify colour", "what color", "what colour", "which color",
+                "identify color", "identify colour", "what color", "what colour", "which color", "which colour",
                 "रंग बताओ", "कौन सा रंग", "रंग कोणता", "रंग सांगा", "color kya"
             )
         ) {
@@ -347,12 +363,18 @@ object VoiceCommandRouter {
 
         if (matchesAny(
                 normalized,
-                "describe surroundings", "describe scene", "what is around me", "around me",
+                "describe my surroundings", "describe the surroundings", "describe surroundings",
+                "describe scene", "describe room", "room layout", "describe what you see",
+                "what is around me", "around me", "tell me what is around me", "tell me what you see",
+                "what do you see", "what is ahead", "what is ahead of me", "whats ahead", "what's ahead",
                 "what's in front of me", "what is in front of me", "what there front me", "front me",
-                "see in front", "describe room", "room layout",
+                "see in front", "look around",
                 "आसपास क्या है", "मेरे सामने क्या है", "सामने क्या है", "मेरे सामने क्या",
+                "आसपास देखो", "क्या दिख रहा है",
                 "माझ्यासमोर काय आहे", "माझ्या समोर काय आहे", "माझ्या समोर काय आहे बघ",
-                "समोर काय आहे", "समोर काय आहे बघ", "आजूबाजूला काय आहे", "samne kya hai"
+                "समोर काय आहे", "समोर काय आहे बघ", "आजूबाजूला काय आहे", "काय दिसते",
+                "samne kya hai", "mere samne kya hai", "aaspas kya hai",
+                "mazya samor kay aahe", "majhya samor kay aahe", "samor kay aahe", "aajubajula kay"
             )
         ) {
             return VoiceCommandIntent.DescribeSurroundings
@@ -360,14 +382,18 @@ object VoiceCommandRouter {
 
         if (matchesAny(
                 normalized,
-                "read text", "read this", "scan text", "ocr", "what does it say",
-                "टेक्स्ट पढ़ो", "यह पढ़ो", "लिखा हुआ पढ़ो", "मजकूर वाचा", "हे वाचा"
+                "read text", "read this", "scan text", "ocr", "what does it say", "read what is written",
+                "read the text", "read the page", "read sign", "read board",
+                "टेक्स्ट पढ़ो", "यह पढ़ो", "लिखा हुआ पढ़ो", "क्या लिखा है", "पढ़ के बताओ",
+                "मजकूर वाचा", "हे वाचा", "काय लिहिले आहे", "वाचून दाखवा",
+                "ye padho", "kya likha hai", "he vacha", "kay lihile", "vachun dakhav"
             ) || containsStemGroup(
                 normalized,
-                listOf("read", "scan", "पढ़", "पढ़ो", "वाच", "वाचा"),
+                listOf("read", "scan", "पढ़", "पढ़ो", "वाच", "वाचा", "padh", "vach"),
                 listOf(
                     "text", "flex", "board", "sign", "signboard", "label", "paragraph",
                     "document", "page", "paper", "card", "letter", "menu", "notice", "written",
+                    "this", "that", "it",
                     "टेक्स्ट", "बोर्ड", "फ्लेक्स", "लिखा", "मजकूर", "फलक", "पाटी", "कागद"
                 )
             )
@@ -573,6 +599,31 @@ object VoiceCommandRouter {
             .replace(punctuationRegex, " ")
             .replace(whitespaceRegex, " ")
             .trim()
+    }
+
+    /**
+     * Context-aware phonetic/ASR repair for common Whisper/Android Indian-accent misrecognitions
+     * so corrupted phrasing like "subscribe my surroundings" resolves accurately to the visual scene task.
+     */
+    private fun normalizeAsrConfusions(normalized: String): String {
+        var repaired = normalized
+        if (repaired.contains("surrounding") &&
+            (repaired.contains("subscribe") || repaired.contains("discribe") ||
+                repaired.contains("the scribe") || repaired.contains("perscribe") ||
+                repaired.contains("prescribe") || repaired.contains("inscribe"))
+        ) {
+            return "describe my surroundings"
+        }
+        repaired = repaired
+            .replace("red text", "read text")
+            .replace("lead text", "read text")
+            .replace("retest", "read text")
+            .replace("read this please", "read this")
+            .replace("what is return", "what is written")
+            .replace("what is retain", "what is written")
+            .replace("obstical", "obstacle")
+            .replace("optics alert", "obstacle alerts")
+        return repaired
     }
 
     private fun matchesAny(normalized: String, vararg patterns: String): Boolean {

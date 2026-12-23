@@ -7,6 +7,7 @@ import com.example.blindassistcompanion.domain.cloud.CloudGateDecision
 import com.example.blindassistcompanion.domain.cloud.CloudGovernancePolicy
 import com.example.blindassistcompanion.domain.cloud.CloudOperatingMode
 import com.example.blindassistcompanion.domain.cloud.CloudUsageRepository
+import com.example.blindassistcompanion.domain.performance.StandaloneDiagnosticLog
 import com.example.blindassistcompanion.domain.repository.LocalPcmRecorder
 import com.example.blindassistcompanion.domain.repository.NoSpeechTimeoutException
 import com.example.blindassistcompanion.domain.repository.WhisperModelManager
@@ -138,6 +139,20 @@ class DefaultSpeechRecognitionManager(
         return online
     }
 
+    private fun preferredOfflineWhisperVariant(): WhisperModelVariant? {
+        if (whisperModelManager?.hasVerifiedModel(WhisperModelVariant.BASE_Q5_1) == true ||
+            whisperEngine.loadedVariant.value == WhisperModelVariant.BASE_Q5_1
+        ) {
+            return WhisperModelVariant.BASE_Q5_1
+        }
+        if (whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
+            whisperEngine.loadedVariant.value == WhisperModelVariant.TINY_Q5_1
+        ) {
+            return WhisperModelVariant.TINY_Q5_1
+        }
+        return whisperEngine.loadedVariant.value
+    }
+
     override fun evaluateRoute(
         localeTag: String,
         isNativeVerifiedOffline: Boolean
@@ -145,7 +160,7 @@ class DefaultSpeechRecognitionManager(
         val lifecycle = whisperEngine.lifecycleState.value
         val whisperReady = lifecycle == WhisperModelLifecycleState.READY ||
             lifecycle == WhisperModelLifecycleState.TRANSCRIBING ||
-            (whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true)
+            preferredOfflineWhisperVariant() != null
         val decision = SpeechEngineRouter.resolveRoute(
             selection = _engineSelection.value,
             localeTag = localeTag,
@@ -164,8 +179,7 @@ class DefaultSpeechRecognitionManager(
             operatingMode != CloudOperatingMode.LOCAL_ONLY_FREE &&
             hasSarvamConfigured &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
-        val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
-            whisperEngine.loadedVariant.value != null
+        val hasWhisperModel = preferredOfflineWhisperVariant() != null
         val canTryNativeEnOffline = (locale == SupportedTtsLocale.EN_IN || autoDetectLanguage) &&
             nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
@@ -191,8 +205,7 @@ class DefaultSpeechRecognitionManager(
             hasSarvamConfigured &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
 
-        val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
-            whisperEngine.loadedVariant.value != null
+        val hasWhisperModel = preferredOfflineWhisperVariant() != null
         val nativeEnAvailable = nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
         // Local-first policy: in explicit English mode, always prefer zero-cost Android On-Device EN STT even when online.
@@ -359,8 +372,8 @@ class DefaultSpeechRecognitionManager(
             operatingMode != CloudOperatingMode.LOCAL_ONLY_FREE &&
             hasSarvamConfigured &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
-        val hasWhisperModel = whisperModelManager?.hasVerifiedModel(WhisperModelVariant.TINY_Q5_1) == true ||
-            whisperEngine.loadedVariant.value != null
+        val preferredVariant = preferredOfflineWhisperVariant()
+        val hasWhisperModel = preferredVariant != null
         val nativeEnAvailable = nativeEnglishRecognizer?.isOnDeviceAvailable() == true &&
             _engineSelection.value != SpeechEngineSelection.WHISPER_OFFLINE_ONLY
 
@@ -479,7 +492,7 @@ class DefaultSpeechRecognitionManager(
             )
         }
 
-        val ensureRes = whisperEngine.ensureLoaded(WhisperModelVariant.TINY_Q5_1)
+        val ensureRes = whisperEngine.ensureLoaded(preferredVariant ?: WhisperModelVariant.TINY_Q5_1)
         if (ensureRes.isFailure) {
             trimmedWavFile.delete()
             return@withContext Result.failure(
@@ -510,10 +523,14 @@ class DefaultSpeechRecognitionManager(
                                 providerDetectedLanguage = rawDetected,
                                 previousLocale = locale
                             )
+                            StandaloneDiagnosticLog.log(
+                                "STT",
+                                "Whisper(${transcription.modelVariant.id}) raw=$rawDetected resolved=${resolvedLocale.tag} latency=${transcription.inferenceLatencyMs}ms len=${cleaned.length}"
+                            )
                             runCatching {
                                 Log.d(
                                     TAG,
-                                    "Whisper Auto: rawLang=$rawDetected -> resolved=${resolvedLocale.tag} latency=${transcription.inferenceLatencyMs}ms len=${cleaned.length}"
+                                    "Whisper Auto [${transcription.modelVariant.id}]: rawLang=$rawDetected -> resolved=${resolvedLocale.tag} latency=${transcription.inferenceLatencyMs}ms len=${cleaned.length}"
                                 )
                             }
                             Result.success(
@@ -521,7 +538,7 @@ class DefaultSpeechRecognitionManager(
                                     transcript = cleaned,
                                     localeTag = resolvedLocale.tag,
                                     engineType = SpeechEngineType.WHISPER_OFFLINE,
-                                    providerLabel = "Whisper Offline (auto -> ${resolvedLocale.tag})",
+                                    providerLabel = "Whisper Offline (${transcription.modelVariant.id} -> ${resolvedLocale.tag})",
                                     isOnline = false,
                                     detectedLanguageCode = detectedCode,
                                     detectionConfidence = transcription.detectionConfidence,
